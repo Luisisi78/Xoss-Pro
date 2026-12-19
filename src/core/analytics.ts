@@ -128,3 +128,71 @@ export function toRrTimestampsCsv(rr: RrSample[]): string {
   });
   return ['timestamp_utc,epoch_ms,rr_ms,valid', ...lines].join('\n') + '\n';
 }
+
+export interface RunningDynamicsSummary {
+  samples: number;
+  avgSpeedMps: number | null;
+  maxSpeedMps: number | null;
+  avgPaceSecKm: number | null;
+  avgCadenceSpm: number | null;
+  maxCadenceSpm: number | null;
+  avgStrideLengthM: number | null;
+  distanceM: number | null;
+  distanceSource: 'sensor' | 'integrated' | null;
+}
+/** Resume el servicio BLE Running Speed & Cadence cuando el periférico lo expone. */
+export function summarizeRunningDynamics(rsc: RscSample[]): RunningDynamicsSummary {
+  const valid = rsc.filter((s) => Number.isFinite(s.speedMps) && s.speedMps >= 0 && s.cadenceSpm >= 0);
+  if (!valid.length) return { samples: 0, avgSpeedMps: null, maxSpeedMps: null, avgPaceSecKm: null, avgCadenceSpm: null, maxCadenceSpm: null, avgStrideLengthM: null, distanceM: null, distanceSource: null };
+  const avg = (a: number[]) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const speeds = valid.map((s) => s.speedMps).filter((v) => v > 0);
+  const cads = valid.map((s) => s.cadenceSpm).filter((v) => v > 0);
+  const strides = valid.map((s) => s.strideLengthM).filter((v): v is number => v != null && v > 0);
+  const distanceValues = valid.map((s) => s.totalDistanceM).filter((v): v is number => v != null && Number.isFinite(v));
+  let distanceM: number | null = null, distanceSource: 'sensor' | 'integrated' | null = null;
+  if (distanceValues.length >= 2) { distanceM = Math.max(...distanceValues) - Math.min(...distanceValues); distanceSource = 'sensor'; }
+  else if (valid.length >= 2) {
+    let total = 0;
+    for (let i = 1; i < valid.length; i++) {
+      const dt = Math.max(0, Math.min(10, (valid[i].t - valid[i - 1].t) / 1000));
+      total += ((valid[i].speedMps + valid[i - 1].speedMps) / 2) * dt;
+    }
+    distanceM = total; distanceSource = 'integrated';
+  }
+  const avgSpeedMps = avg(speeds);
+  return {
+    samples: valid.length, avgSpeedMps, maxSpeedMps: speeds.length ? Math.max(...speeds) : null,
+    avgPaceSecKm: avgSpeedMps && avgSpeedMps > 0 ? 1000 / avgSpeedMps : null,
+    avgCadenceSpm: avg(cads), maxCadenceSpm: cads.length ? Math.max(...cads) : null,
+    avgStrideLengthM: avg(strides), distanceM, distanceSource
+  };
+}
+
+/** Relación de cambio FC/velocidad entre mitades; solo orientativa si el ritmo fue estable. */
+export function computeHrSpeedDecoupling(hr: HrSample[], rsc: RscSample[]): number | null {
+  if (hr.length < 120 || rsc.length < 30) return null;
+  const start = Math.max(hr[0].t, rsc[0].t), end = Math.min(hr[hr.length - 1].t, rsc[rsc.length - 1].t);
+  if (end - start < 600000) return null;
+  const mid = (start + end) / 2;
+  const nearestHr = (t: number) => hr.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a);
+  const halves = [rsc.filter((s) => s.t >= start && s.t < mid), rsc.filter((s) => s.t >= mid && s.t <= end)];
+  const ratios = halves.map((samples) => {
+    const pairs = samples.filter((s) => s.speedMps > 0.5).map((s) => ({ speed: s.speedMps, hr: nearestHr(s.t).hr }));
+    if (pairs.length < 10) return null;
+    const meanSpeed = pairs.reduce((a, x) => a + x.speed, 0) / pairs.length;
+    const meanHr = pairs.reduce((a, x) => a + x.hr, 0) / pairs.length;
+    return meanHr / meanSpeed;
+  });
+  if (ratios[0] == null || ratios[1] == null || ratios[0] === 0) return null;
+  return 100 * (ratios[1] / ratios[0] - 1);
+}
+
+
+export interface TrainingLoadSummary { trimp7: number; trimp28: number; weeklyAverage28: number; acuteChronicRatio: number | null }
+/** Carga interna agregada por ventanas móviles. No es un predictor individual de lesión. */
+export function summarizeTrainingLoad(sessions: Array<{ startMs: number; trimpBanister?: number | null }>, now = Date.now()): TrainingLoadSummary {
+  const sum = (days: number) => sessions.filter((s) => s.startMs <= now && s.startMs >= now - days * 86400000)
+    .reduce((a, s) => a + (Number.isFinite(s.trimpBanister) ? Number(s.trimpBanister) : 0), 0);
+  const trimp7 = sum(7), trimp28 = sum(28), weeklyAverage28 = trimp28 / 4;
+  return { trimp7, trimp28, weeklyAverage28, acuteChronicRatio: weeklyAverage28 > 0 ? trimp7 / weeklyAverage28 : null };
+}

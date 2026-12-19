@@ -189,3 +189,30 @@ export function DfaChart({ points, alpha1, height = 110 }: { points: DfaPoint[];
   };
   return <div className="interactive-chart" onPointerLeave={() => setHover(null)}><canvas ref={ref} onPointerMove={move} style={{ width: '100%', height, touchAction: 'pan-y' }} role="img" aria-label="DFA alfa 1 interactivo" />{hover && <div className="chart-tooltip" style={{ left: hover.x, top: 2 }}><b>Escala: {hover.point.n} RR</b><span>F(n): {hover.point.f.toFixed(2)}</span><span>α1 global: {alpha1.toFixed(2)}</span></div>}</div>;
 }
+
+export function RscChart({ samples, metric = 'speed', height = 120 }: {
+  samples: Array<{ t: number; speedMps: number; cadenceSpm: number; strideLengthM: number | null }>;
+  metric?: 'speed' | 'cadence' | 'stride'; height?: number;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; sample: typeof samples[number] } | null>(null);
+  const values = samples.map((s) => metric === 'speed' ? s.speedMps : metric === 'cadence' ? s.cadenceSpm : (s.strideLengthM ?? 0));
+  useEffect(() => {
+    const canvas = ref.current; if (!canvas || samples.length < 2) return;
+    const ctx = setupCanvas(canvas, height); if (!ctx) return;
+    const w = canvas.getBoundingClientRect().width, lo = Math.min(...values), hi = Math.max(...values), span = hi - lo || 1;
+    const X = (t: number) => ((t - samples[0].t) / Math.max(1, samples[samples.length - 1].t - samples[0].t)) * (w - 12) + 6;
+    const Y = (v: number) => height - 8 - ((v - lo) / span) * (height - 18);
+    ctx.strokeStyle = cssVar('--acc', '#ff5a79'); ctx.lineWidth = 2; ctx.beginPath();
+    samples.forEach((s, i) => { const v = values[i]; if (i === 0) ctx.moveTo(X(s.t), Y(v)); else ctx.lineTo(X(s.t), Y(v)); }); ctx.stroke();
+  }, [samples, metric, height]);
+  const move = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!samples.length) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const t = samples[0].t + Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * (samples[samples.length - 1].t - samples[0].t);
+    const sample = samples.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a);
+    setHover({ x: Math.max(0, Math.min(rect.width - 115, e.clientX - rect.left)), y: Math.max(0, e.clientY - rect.top), sample });
+  };
+  const value = (s: typeof samples[number]) => metric === 'speed' ? `${(s.speedMps * 3.6).toFixed(2)} km/h` : metric === 'cadence' ? `${s.cadenceSpm.toFixed(0)} spm` : s.strideLengthM == null ? 'Sin dato' : `${s.strideLengthM.toFixed(2)} m`;
+  return <div className="interactive-chart" onPointerLeave={() => setHover(null)}><canvas ref={ref} onPointerMove={move} style={{ width: '100%', height, touchAction: 'pan-y' }} role="img" aria-label="Gráfica interactiva de dinámica de carrera" />{hover && <div className="chart-tooltip" style={{ left: hover.x, top: Math.max(0, Math.min(height - 58, hover.y - 48)) }}><b>{value(hover.sample)}</b><span>{new Date(hover.sample.t).toLocaleTimeString()}</span><span>{((hover.sample.t - samples[0].t) / 1000).toFixed(0)} s</span></div>}</div>;
+}

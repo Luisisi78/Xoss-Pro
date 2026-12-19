@@ -19,6 +19,7 @@ export interface SessionMeta {
   rrCount: number;
   rmssd: number | null;
   energyKj?: number | null;
+  energySource?: 'sensor' | 'estimated' | null;
   trimpBanister?: number;
   trimpEdwards?: number;
   dfaAlpha1?: number | null;
@@ -75,7 +76,7 @@ export async function saveSession(rec: Recorder, sport: Sport, extra: { deviceNa
   const meta: SessionMeta = {
     id: String(s.startMs), file, sport, startMs: s.startMs, durSec: s.durSec, avgHr: s.avgHr, maxHr: s.maxHr,
     minHr: s.minHr, rrCount: s.rrCount, rmssd: s.hrv ? s.hrv.rmssd : null,
-    energyKj: s.energyKj, trimpBanister: s.trimpBanister, trimpEdwards: s.trimpEdwards,
+    energyKj: s.energyKj, energySource: rec.energySource, trimpBanister: s.trimpBanister, trimpEdwards: s.trimpEdwards,
     dfaAlpha1: full?.dfa?.valid ? full.dfa.alpha1 : null,
     edrRpm: full?.freq ? full.freq.edrRpm : null,
     sd1: full?.poincare?.sd1 ?? null, sd2: full?.poincare?.sd2 ?? null,

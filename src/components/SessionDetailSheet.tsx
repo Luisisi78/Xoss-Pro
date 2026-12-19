@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import type { SessionExportPayload } from '../core/analytics.ts';
 import { loadProfile, loadSessionPayload, shareSessionExport, type SessionMeta } from '../storage.ts';
 import { fullHrv } from '../core/hrv.ts';
-import { DfaChart, HrLiveChart, PoincareChart, SpectrumChart, ZoneBars } from './Charts.tsx';
-import { computeZonesAndTrimp, zoneBounds } from '../core/analytics.ts';
+import { DfaChart, HrLiveChart, PoincareChart, SpectrumChart, ZoneBars, RscChart } from './Charts.tsx';
+import { computeZonesAndTrimp, zoneBounds, summarizeRunningDynamics, computeHrSpeedDecoupling } from '../core/analytics.ts';
 import { IconClose, IconShare } from './Icons.tsx';
 import MetricLabel from './MetricLabel.tsx';
 
@@ -14,6 +14,7 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
   session: SessionMeta | null; onClose: () => void; onToast: (m: string) => void;
 }) {
   const [payload, setPayload] = useState<SessionExportPayload | null>(null);
+  const [rscMetric, setRscMetric] = useState<'speed' | 'cadence' | 'stride'>('speed');
   useEffect(() => {
     setPayload(null);
     if (session) loadSessionPayload(session).then(setPayload).catch(() => setPayload(null));
@@ -22,6 +23,8 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
   const profile = loadProfile();
   const full = payload ? fullHrv(payload.rr.map((x) => x.ms), session.contactLossCount ?? 0) : null;
   const zones = payload ? computeZonesAndTrimp(payload.hr, profile).zones : null;
+  const dynamics = payload ? summarizeRunningDynamics(payload.rsc ?? []) : null;
+  const decoupling = payload ? computeHrSpeedDecoupling(payload.hr, payload.rsc ?? []) : null;
   const share = (kind: 'fit' | 'csv' | 'rr' | 'kubios' | 'json') =>
     shareSessionExport(session, kind).catch((e) => onToast(String(e)));
   return (
@@ -44,6 +47,32 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
           <div><b>{num(session.hrr60)}</b><MetricLabel label="HRR 60 s" info="Descenso de FC durante los primeros 60 segundos tras marcar un descanso." /></div>
           <div><b>{num(session.tauSec)}</b><MetricLabel label="τ HRR s" info="Constante de tiempo estimada del descenso de FC; depende de la calidad y duración de la recuperación." /></div>
         </div>
+
+        {session.energyKj != null && <p className="mut">Energía: {session.energyKj.toFixed(1)} kJ · {session.energySource === 'sensor' ? 'lectura transmitida por la banda' : session.energySource === 'estimated' ? 'estimación basada en FC y perfil' : 'origen no identificado en esta sesión'}.</p>}
+        {full && <section className="card">
+          <h4>Calidad de señal RR / HRV</h4>
+          <div className="insight-grid">
+            <div className="insight"><b>{full.n}</b><span>RR limpios usados</span></div>
+            <div className="insight"><b>{full.artifactPct.toFixed(1)}%</b><span>RR descartados</span></div>
+            <div className="insight"><b>{full.sdnn.toFixed(1)} ms</b><span>SDNN</span></div>
+            <div className="insight"><b>{full.pnn50.toFixed(1)}%</b><span>pNN50</span></div>
+          </div>
+          <p className="mut">Para comparar HRV, prioriza lecturas matutinas estandarizadas. Durante el ejercicio, movimiento e intensidad alteran estas métricas.</p>
+        </section>}
+        {dynamics && dynamics.samples > 0 && <section className="card">
+          <h4>Dinámica de carrera · BLE RSC</h4>
+          <div className="insight-grid">
+            <div className="insight"><b>{dynamics.avgSpeedMps != null ? (dynamics.avgSpeedMps * 3.6).toFixed(2) : '—'}</b><span>Velocidad media km/h</span></div>
+            <div className="insight"><b>{dynamics.avgPaceSecKm != null ? `${Math.floor(dynamics.avgPaceSecKm / 60)}:${String(Math.round(dynamics.avgPaceSecKm % 60)).padStart(2, '0')}` : '—'}</b><span>Ritmo medio min/km</span></div>
+            <div className="insight"><b>{dynamics.avgCadenceSpm?.toFixed(0) ?? '—'}</b><span>Cadencia media spm</span></div>
+            <div className="insight"><b>{dynamics.avgStrideLengthM?.toFixed(2) ?? '—'}</b><span>Longitud de zancada m</span></div>
+            <div className="insight"><b>{dynamics.distanceM != null ? `${(dynamics.distanceM / 1000).toFixed(2)} km` : '—'}</b><span>Distancia {dynamics.distanceSource === 'sensor' ? 'sensor' : dynamics.distanceSource === 'integrated' ? 'integrada' : ''}</span></div>
+            <div className="insight"><b>{dynamics.maxCadenceSpm?.toFixed(0) ?? '—'}</b><span>Cadencia máxima spm</span></div>
+          </div>
+          <div className="row"><button className={rscMetric === 'speed' ? '' : 'sec'} onClick={() => setRscMetric('speed')}>Velocidad</button><button className={rscMetric === 'cadence' ? '' : 'sec'} onClick={() => setRscMetric('cadence')}>Cadencia</button><button className={rscMetric === 'stride' ? '' : 'sec'} onClick={() => setRscMetric('stride')}>Zancada</button></div>
+          <RscChart samples={payload!.rsc ?? []} metric={rscMetric} />
+          {decoupling != null && <p className="mut">Desacoplamiento FC/velocidad entre mitades: {decoupling.toFixed(1)}%. Interpretar solo en tramos continuos y comparables; cuestas, paradas y cambios de ritmo lo distorsionan.</p>}
+        </section>}
         {payload && zones && (
           <>
             <h4>Frecuencia cardíaca</h4>
@@ -56,6 +85,7 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
         {full?.freq && (<><h4>Espectro LF/HF {full.freq.lfHfRatio.toFixed(2)}</h4><SpectrumChart freq={full.freq} /></>)}
         {full?.dfa?.valid && (<><h4>DFA α1</h4><DfaChart points={full.dfa.points} alpha1={full.dfa.alpha1} /></>)}
         {!payload && <p className="mut">Sin datos crudos guardados (sesión anterior a v0.2): solo resumen y .fit.</p>}
+        {payload && (payload.rsc?.length ?? 0) === 0 && <p className="mut">La banda no transmitió Running Speed & Cadence en esta sesión. La XOSS X2 Pro puede exponer solo FC/RR y batería; no se inventan datos de ritmo, cadencia ni zancada.</p>}
         <h4>Exportar</h4>
         <div className="row">
           <button className="sec" onClick={() => share('fit')}><IconShare /> .fit</button>

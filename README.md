@@ -1,4 +1,4 @@
-# XOSS Recorder v0.2
+# XOSS Recorder v0.3
 
 App Android (Capacitor + Vite + React + TypeScript) que se conecta por Bluetooth a una banda de FC
 estándar (XOSS X2 Pro, Polar H10…), graba **FC por segundo + intervalos RR (HRV)** y genera un
@@ -75,3 +75,49 @@ npx cap add android && npm run android:sync && npx cap open android
 - Las gráficas de FC y Poincaré permiten tocar/deslizar sobre la serie para consultar la muestra y sus valores.
 - La energía muestra el campo estándar BLE **Energy Expended** cuando la banda lo transmite. Si no lo transmite, la app puede mostrar una estimación basada en FC, peso, edad y sexo, siempre etiquetada como estimada. No equivale a una medición directa.
 - Los indicadores principales incluyen ayuda contextual con definición e interpretación. Los umbrales fisiológicos son orientativos y no diagnósticos.
+
+
+## XOSS Pro v0.3 — análisis ampliado
+
+### Datos que se aprovechan del sensor
+
+- **Heart Rate Measurement (0x2A37):** FC de 8/16 bits, indicador de contacto, Energy Expended cuando el firmware lo publica y todos los intervalos RR incluidos en el paquete.
+- **RR con tiempo reconstruido:** cada intervalo del paquete recibe una marca temporal aproximada individual, en vez de compartir el timestamp de recepción del paquete. La hora del último intervalo se aproxima a la recepción BLE; no es una marca de tiempo de hardware.
+- **Battery Service (0x180F):** lectura y notificaciones de batería si están disponibles.
+- **Device Information (0x180A):** fabricante, modelo, firmware y hardware cuando el periférico expone esos campos.
+- **Running Speed & Cadence (0x1814):** velocidad, cadencia, zancada y distancia únicamente si el dispositivo anuncia ese servicio y envía mediciones. No se asume que la banda pectoral XOSS X2 Pro lo incluya.
+
+### Nuevos análisis
+
+- Calidad de señal RR, RR limpios, artefactos, SDNN y pNN50.
+- Resumen RSC: velocidad, ritmo equivalente, cadencia, zancada y distancia. La distancia se integra por velocidad cuando no existe contador de distancia; se etiqueta como integrada.
+- Gráfica táctil de velocidad/cadencia/zancada con consulta puntual.
+- Desacoplamiento FC/velocidad entre mitades, solo cuando hay señal RSC suficiente. Es descriptivo y sensible a cambios de terreno/ritmo.
+- Carga TRIMP Banister de 7 y 28 días, promedio semanal de 28 días y relación descriptiva aguda/crónica.
+- Estimación de energía solo cuando faltan datos BLE y existe edad/peso/sexo en el perfil. La fuente queda etiquetada; no es calorimetría.
+- Exportación CSV científico, RR+UTC, Kubios, JSON y FIT conservada.
+
+### Límites reales del XOSS X2 Pro
+
+La app no puede obtener datos que el firmware no transmita. El perfil Bluetooth estándar puede dar FC/RR, contacto y energía, pero la disponibilidad exacta de batería, Device Information y RSC depende del firmware y de los servicios que anuncie el periférico. Una banda pectoral no mide por sí sola GPS, altitud, ritmo, potencia, temperatura, lactato, VO2max ni calorías con precisión metabólica. Para GPS/altitud se necesitaría el teléfono o un reloj; para dinámica de carrera, un sensor RSC compatible.
+
+La app usa notificaciones BLE en primer plano. Android puede limitar la captura al apagar pantalla; esta versión no añade un servicio Android foreground permanente. Para entrenamientos largos, mantén la app activa y evita restricciones de batería.
+
+### Validación
+
+- 16 pruebas de lógica cubren BLE HR/RR/energía, FIT, HRV, DFA, espectro, RSC, RR timestamping, carga y exportaciones.
+- El build Android final se ejecuta en GitHub Actions. Tras subir a `main`, revisa que pasen tests, typecheck, Vite build y `gradle assembleDebug` antes de instalar el APK.
+
+
+## Rediseño visual XOSS Pro v0.4
+
+- Nueva identidad visual OLED premium con paleta grafito/coral y superficies elevadas.
+- Navegación inferior fija: Inicio, Entrenamiento, Historial, Laboratorio y Perfil.
+- Dashboard de rendimiento con FC en vivo, métricas fisiológicas y resumen de carga.
+- Pantalla de entrenamiento enfocada en la grabación, con controles de sesión y zonas.
+- Historial rediseñado con tarjetas de actividad y acceso directo al análisis de cada sesión.
+- Laboratorio separado para HRV, DFA α1, Poincaré, espectro y lectura matutina.
+- Perfil con resumen fisiológico y acceso a configuración del atleta y diagnóstico BLE.
+- Diseño adaptable a móviles Android, con márgenes de área segura y hojas modales optimizadas.
+
+La actualización es principalmente visual y de navegación; conserva la lógica de BLE, almacenamiento, exportaciones y cálculos existentes.

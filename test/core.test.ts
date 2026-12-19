@@ -233,3 +233,27 @@ test('energía: fallback estimado solo con perfil completo y prioridad de dato B
   rec.addPacket(pkt(150, []), 3000, profile);
   assert.equal(rec.energyKj, 123);
 });
+
+
+test('Recorder reconstruye timestamps RR individuales dentro del paquete', () => {
+  const rec = new Recorder();
+  const t = 1_700_000_000_000;
+  rec.addPacket(pkt(150, [400, 410, 420]), t);
+  assert.equal(rec.rr.length, 3);
+  assert.ok(rec.rr[0].t < rec.rr[1].t && rec.rr[1].t < rec.rr[2].t);
+  assert.equal(rec.rr[2].t, t);
+  assert.ok(Math.abs(rec.rr[1].t - rec.rr[0].t - 410) <= 1);
+});
+
+test('dinámica RSC: ritmo, cadencia y distancia integradas', async () => {
+  const { summarizeRunningDynamics, summarizeTrainingLoad } = await import('../src/core/analytics.ts');
+  const rsc = [0, 1000, 2000].map((dt) => ({ t: 100000 + dt, speedMps: 3, cadenceSpm: 180, strideLengthM: 1.0, totalDistanceM: null, isRunning: true }));
+  const d = summarizeRunningDynamics(rsc);
+  assert.equal(d.avgCadenceSpm, 180);
+  assert.equal(d.avgPaceSecKm, 1000 / 3);
+  assert.equal(d.distanceSource, 'integrated');
+  assert.equal(d.distanceM, 6);
+  const load = summarizeTrainingLoad([{ startMs: 1000, trimpBanister: 10 }, { startMs: 86400000, trimpBanister: 20 }], 2 * 86400000);
+  assert.equal(load.trimp7, 30);
+  assert.equal(load.trimp28, 30);
+});

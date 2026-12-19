@@ -39,12 +39,23 @@ export class Recorder {
       const kcalPerMin = profile.sex === 'female'
         ? (-20.4022 + 0.4472 * p.hr - 0.1263 * profile.weightKg + 0.074 * profile.age)
         : (-55.0969 + 0.6309 * p.hr + 0.1988 * profile.weightKg + 0.2017 * profile.age);
-      const estimatedKj = Math.max(0, kcalPerMin) * 4.184 / 60;
+      // The Keytel equation numerator is in kJ/min after conversion; divide by 60.
+      const estimatedKj = Math.max(0, kcalPerMin) / 60;
       this.energyKj = (this.energyKj ?? 0) + estimatedKj;
       this.energySource = 'estimated';
     }
     if (p.hr > 0 && p.contact !== false) this.hr.push({ t: tMs, hr: p.hr });
-    for (const ms of p.rr) this.rr.push({ t: tMs, ms });
+    // The packet timestamp corresponds approximately to the newest RR interval.
+    // Reconstruct individual beat timestamps instead of assigning every RR in a packet
+    // the same timestamp; this preserves the time axis for HRV exports and plots.
+    let beatT = tMs;
+    const packetRr: RrSample[] = [];
+    for (let i = p.rr.length - 1; i >= 0; i--) {
+      const ms = p.rr[i];
+      packetRr.push({ t: beatT, ms });
+      beatT -= ms;
+    }
+    this.rr.push(...packetRr.reverse());
     return p;
   }
   addRsc(p: RscPacket, tMs: number = Date.now()) {
