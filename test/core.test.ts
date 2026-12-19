@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { parseHeartRateMeasurement } from '../src/core/hr.ts';
+import { decodeUtf8, parseBatteryLevel, parseHeartRateMeasurement, parseRscMeasurement } from '../src/core/hr.ts';
 import { Recorder, summarize } from '../src/core/recorder.ts';
 import { recorderToFit, crc16 } from '../src/core/fit.ts';
-import { hrvMetrics } from '../src/core/hrv.ts';
+import { baevskySI, classifyRR, dfaAlpha1, frequencyDomain, hrvMetrics, poincareMetrics, sampleEntropy } from '../src/core/hrv.ts';
 import { findOffset } from '../src/core/sync.ts';
 
 function pkt(hr: number, rrMs: number[], o: { hr16?: boolean; energy?: number; contact?: boolean } = {}): DataView {
@@ -22,7 +22,7 @@ function pkt(hr: number, rrMs: number[], o: { hr16?: boolean; energy?: number; c
 
 test('parser 8/16 bit, energía, contacto, RR', () => {
   let p = parseHeartRateMeasurement(pkt(142, [420, 430]));
-  assert.equal(p.hr, 142); assert.equal(p.rr.length, 2); assert.ok(Math.abs(p.rr[0] - 420) < 1); assert.equal(p.contact, true);
+  assert.equal(p.hr, 142); assert.equal(p.rr.length, 2); assert.ok(Math.abs(p.rr[0] - 420) < 1); assert.equal(p.contact, true); assert.equal(p.contactSupported, true); assert.equal(p.flags, 0x16);
   p = parseHeartRateMeasurement(pkt(300, [800], { hr16: true, energy: 55 }));
   assert.equal(p.hr, 300); assert.equal(p.energy, 55); assert.equal(p.rr.length, 1);
   p = parseHeartRateMeasurement(pkt(0, [], { contact: false }));
@@ -38,8 +38,9 @@ test('sesión simulada → FIT válido (CRC) con hueco y RR', () => {
     const hr = Math.round(120 + 30 * Math.sin(s / 90) + 3 * (rnd() - 0.5));
     const beat = 60000 / hr; const n = Math.round(1000 / beat) || 1; const rr: number[] = [];
     for (let k = 0; k < n; k++) rr.push(beat + 25 * (rnd() - 0.5));
-    const dv = pkt(hr, rr);
+    const dv = pkt(hr, rr, { energy: Math.round(s * 0.8) });
     if (s >= 200 && s < 215) continue;
+    if (s === 300) rec.addLap(t0 + s * 1000, 'rest', 'Descanso 1');
     const p = rec.addPacket(dv, t0 + s * 1000); rrIn.push(...p.rr);
   }
   const fit = recorderToFit(rec, { sport: 'training' });
@@ -52,6 +53,8 @@ test('sesión simulada → FIT válido (CRC) con hueco y RR', () => {
   assert.equal(s.rrCount, rrIn.length);
   assert.equal(s.durSec, 599);
   assert.ok(s.hrv && s.hrv.n > 1000);
+  assert.equal(s.lapsCount, 1);
+  assert.ok(s.trimpBanister > 0 && s.trimpEdwards > 0);
 });
 
 test('HRV: RR constantes → RMSSD 0; alternancia → RMSSD conocido', () => {
@@ -70,7 +73,8 @@ test('sync: recupera desfase de 95 s', () => {
   assert.equal(r.lag, 95); assert.ok(r.r > 0.99);
 });
 
-import { analyzeMorning, readiness } from '../src/core/morning.ts';
+import { analyzeMorning, analyzeOrthostatic, readiness } from '../src/core/morning.ts';
+import { computeCardiacDrift, computeHrr, computeZonesAndTrimp, toRrTimestampsCsv, toScientificCsv } from '../src/core/analytics.ts';
 
 test('lectura matutina: descarta estabilización, RMSSD 40 en ventana y es válida', () => {
   const t0 = 1_000_000_000_000;
@@ -108,4 +112,111 @@ test('readiness: línea base mínima y clasificación por z', () => {
   assert.equal(readiness(base, 3.7).status, 'baja');
   assert.equal(readiness(base, 4.4).status, 'alta');
   assert.ok(readiness(base, 4.0).z7 !== null);
+  const norm = readiness(base, 4.0);
+  assert.ok(norm.swcLow !== null && norm.swcHigh !== null && norm.cv7 !== null);
+});
+
+
+test('parser RSC (0x2A53), batería (0x2A19) y Device Info UTF-8', () => {
+  const buf = new ArrayBuffer(11);
+  const dv = new DataView(buf);
+  dv.setUint8(0, 0x07);
+  dv.setUint16(1, 896, true);
+  dv.setUint8(3, 180);
+  dv.setUint16(4, 118, true);
+  dv.setUint32(6, 12345, true);
+  const rsc = parseRscMeasurement(dv)!;
+  assert.ok(Math.abs(rsc.speedMps - 3.5) < 1e-6);
+  assert.equal(rsc.cadenceSpm, 180);
+  assert.ok(rsc.strideLengthM !== null && Math.abs(rsc.strideLengthM - 1.18) < 1e-6);
+  assert.ok(rsc.totalDistanceM !== null && Math.abs(rsc.totalDistanceM - 1234.5) < 1e-6);
+  assert.equal(rsc.isRunning, true);
+  assert.equal(parseBatteryLevel(new DataView(Uint8Array.from([84]).buffer)), 84);
+  const txt = new TextEncoder().encode('X2 PRO\0');
+  assert.equal(decodeUtf8(new DataView(txt.buffer)), 'X2 PRO');
+});
+
+test('Poincaré, SQI clasificado, Baevsky y Sample Entropy', () => {
+  const alt = Array.from({ length: 50 }, (_, i) => (i % 2 ? 840 : 800));
+  const pc = poincareMetrics(alt)!;
+  assert.ok(pc.sd1 > 20);
+  assert.ok(pc.points.length > 40);
+  const series = Array(20).fill(800);
+  series[5] = 520; series[6] = 1080; series[12] = 2500; series[16] = 1250;
+  const c = classifyRR(series, 3);
+  assert.equal(c.sqi.ectopic, 2);
+  assert.equal(c.sqi.outOfRange, 1);
+  assert.equal(c.sqi.missedOrDouble, 1);
+  assert.equal(c.sqi.contactLoss, 3);
+});
+
+test('Lomb-Scargle EDR recupera frecuencia respiratoria de 0.25 Hz (~15 rpm)', () => {
+  const rr: number[] = [];
+  let t = 0;
+  for (let i = 0; i < 240; i++) {
+    const val = 950 + 55 * Math.sin(2 * Math.PI * 0.25 * t);
+    rr.push(val);
+    t += val / 1000;
+  }
+  const f = frequencyDomain(rr)!;
+  assert.ok(Math.abs(f.edrRpm - 15) < 1.5, `EDR rpm inesperada: ${f.edrRpm}`);
+  assert.ok(f.hf > f.lf);
+  assert.ok(baevskySI(rr)! > 0);
+  const se = sampleEntropy(rr);
+  assert.ok(se !== null && se >= 0);
+});
+
+test('DFA α1 devuelve valor válido y finito en serie larga limpia', () => {
+  let x = 0;
+  const rr: number[] = [];
+  for (let i = 0; i < 220; i++) {
+    x = 0.85 * x + (Math.sin(i * 0.37) * 10 + Math.cos(i * 1.13) * 6);
+    rr.push(800 + x);
+  }
+  const d = dfaAlpha1(rr);
+  assert.equal(d.valid, true);
+  assert.ok(Number.isFinite(d.alpha1) && d.alpha1 > 0.2 && d.alpha1 < 2.0);
+});
+
+test('TRIMP, HRR con constante tau, deriva cardíaca y exportaciones CSV', () => {
+  const t0 = 1_700_000_000_000;
+  const hr = Array.from({ length: 300 }, (_, s) => {
+    const val = s < 120 ? 175 : Math.round(175 - (1 - Math.exp(-(s - 120) / 50)) * 45);
+    return { t: t0 + s * 1000, hr: val };
+  });
+  const zt = computeZonesAndTrimp(hr);
+  assert.ok(zt.trimpBanister > 0 && zt.trimpEdwards > 0);
+  const hrr = computeHrr(hr, [{ t: t0 + 120_000, kind: 'rest', label: 'Descanso 1', hrAtLap: 175 }]);
+  assert.ok(hrr[0].drop60 !== null && hrr[0].drop60 > 20);
+  assert.ok(hrr[0].tauSec !== null && Math.abs(hrr[0].tauSec - 50) < 25, `tau ${hrr[0].tauSec}`);
+  const driftHrs = Array.from({ length: 400 }, (_, s) => ({ t: t0 + s * 1000, hr: s < 200 ? 140 : 154 }));
+  const dr = computeCardiacDrift(driftHrs)!;
+  assert.ok(dr.driftPct > 8 && dr.state === 'elevada');
+  const csv = toScientificCsv(hr.slice(0, 5), [{ t: t0, ms: 800 }], [], []);
+  assert.ok(csv.includes('timestamp_utc,epoch_ms,type'));
+  assert.ok(toRrTimestampsCsv([{ t: t0, ms: 800 }]).includes('valid'));
+});
+
+test('test ortostático: calcula delta de FC e índice 30:15', () => {
+  const t0 = 1_000_000_000_000;
+  const rr: { t: number; ms: number }[] = [];
+  const hr: { t: number; hr: number }[] = [];
+  let t = t0;
+  let stIdx = 0;
+  while (t < t0 + 300_000) {
+    let ms = 1000;
+    if (t >= t0 + 180_000) {
+      if (stIdx >= 10 && stIdx <= 18) ms = 650;
+      else if (stIdx >= 26 && stIdx <= 34) ms = 880;
+      else ms = 780;
+      stIdx++;
+    }
+    t += ms;
+    rr.push({ t, ms });
+    hr.push({ t, hr: Math.round(60000 / ms) });
+  }
+  const res = analyzeOrthostatic({ hr, rr }, t0, 60, 120, 120);
+  assert.ok(res.valid, res.reason);
+  assert.ok(res.deltaHr > 12);
+  assert.ok(res.ratio3015 !== null && res.ratio3015 > 1.2);
 });

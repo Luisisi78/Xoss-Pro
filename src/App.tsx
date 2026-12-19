@@ -1,138 +1,241 @@
-import { useEffect, useRef, useState } from 'react';
-import { HrSensor } from './ble';
-import Morning from './Morning';
-import { Recorder, summarize } from './core/recorder';
-import { hrvMetrics } from './core/hrv';
-import { parseHeartRateMeasurement } from './core/hr';
-import type { Sport } from './core/fit';
-import { clearSnapshot, deleteSession, listSessions, loadSnapshot, saveSession, saveSnapshot, shareSession, type SessionMeta } from './storage';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { HrSensor, emptyMeta, type BleMeta } from './ble.ts';
+import Morning from './Morning.tsx';
+import { Recorder, summarize, type HrSample } from './core/recorder.ts';
+import { fullHrv } from './core/hrv.ts';
+import { parseHeartRateMeasurement, type HrPacket } from './core/hr.ts';
+import { computeZonesAndTrimp, zoneBounds, type AthleteProfile } from './core/analytics.ts';
+import { DemoGenerator } from './core/demo.ts';
+import type { Sport } from './core/fit.ts';
+import {
+  clearAllData, clearSnapshot, deleteSession, listSessions, loadProfile, loadSnapshot,
+  loadTheme, saveProfile, saveSession, saveSnapshot, saveTheme, type SessionMeta
+} from './storage.ts';
+import { HrLiveChart, ZoneBars } from './components/Charts.tsx';
+import DiagnosticsSheet from './components/DiagnosticsSheet.tsx';
+import SettingsSheet from './components/SettingsSheet.tsx';
+import SessionDetailSheet from './components/SessionDetailSheet.tsx';
+import { IconBattery, IconCpu, IconFlag, IconHeart, IconSettings, IconShare, IconTrash } from './components/Icons.tsx';
 
 const fmtDur = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}`;
 };
+const ZONE_META = [
+  { name: 'Z1', color: '#64748b' }, { name: 'Z2', color: '#38bdf8' }, { name: 'Z3', color: '#34d399' },
+  { name: 'Z4', color: '#fbbf24' }, { name: 'Z5', color: '#ff5a79' }
+];
+const SPORT_NAME: Record<Sport, string> = {
+  training: 'Entrenamiento', running: 'Correr', cycling: 'Ciclismo', generic: 'Genérico'
+};
 
 export default function App() {
   const sensor = useRef(new HrSensor());
   const rec = useRef(new Recorder());
+  const previewHr = useRef<HrSample[]>([]);
   const recording = useRef(false);
   const t0 = useRef(0);
   const wake = useRef<WakeLockSentinel | null>(null);
 
   const [state, setState] = useState('Sin conexión');
   const [connected, setConnected] = useState(false);
+  const [meta, setMeta] = useState<BleMeta>(emptyMeta());
+  const [lastPacket, setLastPacket] = useState<HrPacket | null>(null);
   const [hr, setHr] = useState<number | null>(null);
   const [isRec, setIsRec] = useState(false);
   const [dur, setDur] = useState(0);
-  const [rrN, setRrN] = useState(0);
-  const [rmssd, setRmssd] = useState<number | null>(null);
-  const [art, setArt] = useState<number | null>(null);
+  const [tick, setTick] = useState(0);
   const [sport, setSport] = useState<Sport>('training');
   const [sessions, setSessions] = useState<SessionMeta[]>(listSessions());
   const [pending, setPending] = useState<Recorder | null>(loadSnapshot());
-  const [msg, setMsg] = useState('');
+  const [toast, setToast] = useState('');
   const [tab, setTab] = useState<'train' | 'morning'>('train');
+  const [profile, setProfile] = useState<AthleteProfile>(loadProfile());
+  const [theme, setTheme] = useState<'dark' | 'light'>(loadTheme());
+  const [showDiag, setShowDiag] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [detail, setDetail] = useState<SessionMeta | null>(null);
+  const [histVersion, setHistVersion] = useState(0);
+
+  useEffect(() => { document.documentElement.dataset.theme = theme; saveTheme(theme); }, [theme]);
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(''), 4500);
+    return () => clearTimeout(id);
+  }, [toast]);
 
   useEffect(() => {
     const s = sensor.current;
     s.onState = (x) => { setState(x); setConnected(x.startsWith('Conectado') || x === 'Reconectando…'); };
+    s.onMeta = setMeta;
+    s.onRsc = (p) => { if (recording.current) rec.current.addRsc(p, Date.now()); };
     const unsub = s.subscribe((dv) => {
+      const now = Date.now();
       const p = parseHeartRateMeasurement(dv);
-      if (recording.current) rec.current.addPacket(dv, Date.now());
-      setHr(p.hr > 0 && p.contact !== false ? p.hr : null);
+      setLastPacket(p);
+      if (recording.current) rec.current.addPacket(dv, now);
+      if (p.hr > 0 && p.contact !== false) {
+        setHr(p.hr);
+        previewHr.current = [...previewHr.current.slice(-600), { t: now, hr: p.hr }];
+      } else setHr(null);
     });
-    const tick = setInterval(() => {
+    const tickId = setInterval(() => {
       if (recording.current) setDur(Math.floor((Date.now() - t0.current) / 1000));
-      setRrN(rec.current.rr.length);
-      const m = hrvMetrics(rec.current.rr.slice(-120).map((x) => x.ms));
-      setRmssd(m ? m.rmssd : null);
-      setArt(m ? m.artifactPct : null);
+      setTick((x) => x + 1);
     }, 1000);
     const snap = setInterval(() => { if (recording.current && rec.current.hr.length) saveSnapshot(rec.current); }, 10000);
-    return () => { unsub(); clearInterval(tick); clearInterval(snap); };
+    return () => { unsub(); clearInterval(tickId); clearInterval(snap); };
   }, []);
 
-  async function connect() {
-    try { await sensor.current.connect(); } catch (e) { setMsg('Error BLE: ' + String(e)); setState('Error'); }
-  }
+  const live = useMemo(() => {
+    void tick;
+    const r = rec.current;
+    const full = r.rr.length > 30 ? fullHrv(r.rr.slice(-300).map((x) => x.ms), r.contactLoss) : null;
+    const zt = computeZonesAndTrimp(r.hr, profile);
+    return { full, zt, rrN: r.rr.length, laps: [...r.laps] };
+  }, [tick, profile]);
+  const bounds = useMemo(() => zoneBounds(profile), [profile]);
+  const zoneIdx = hr === null ? -1 : bounds.findIndex(([lo, hi]) => hr >= lo && hr < hi);
 
+  async function connect() {
+    try { await sensor.current.connect(); } catch (e) { setToast('Error BLE: ' + String(e)); setState('Error'); }
+  }
+  function toggleDemo() {
+    const s = sensor.current;
+    if (s.demo) { s.stopDemo(); setConnected(false); }
+    else { s.startDemo(tab === 'morning' ? 'morning' : 'train'); setConnected(true); }
+    setShowSettings(false);
+  }
   async function toggleRec() {
     if (!recording.current) {
       rec.current = new Recorder();
-      recording.current = true; t0.current = Date.now(); setIsRec(true); setDur(0); setMsg('');
+      previewHr.current = [];
+      recording.current = true; t0.current = Date.now(); setIsRec(true); setDur(0);
       try { wake.current = (await navigator.wakeLock?.request('screen')) ?? null; } catch { /* sin wake lock */ }
     } else {
       recording.current = false; setIsRec(false);
       try { await wake.current?.release(); } catch { /* nada */ }
       const r = rec.current;
-      if (r.hr.length < 5) { setMsg('Grabación demasiado corta, descartada.'); return; }
+      if (r.hr.length < 5) { setToast('Grabación demasiado corta, descartada.'); return; }
       try {
-        await saveSession(r, sport);
+        await saveSession(r, sport, { deviceName: sensor.current.name, deviceFirmware: meta.deviceInfo.firmware, isDemo: sensor.current.demo });
         setSessions(listSessions());
-        const s = summarize(r);
-        setMsg(`Guardada: ${fmtDur(s.durSec)}, FC media ${s.avgHr}, ${s.rrCount} RR.`);
-      } catch (e) { setMsg('No se pudo guardar: ' + String(e)); saveSnapshot(r); setPending(r); }
+        const s = summarize(r, profile);
+        setToast(`Guardada: ${fmtDur(s.durSec)}, FC media ${s.avgHr}, TRIMP ${s.trimpBanister.toFixed(1)}.`);
+      } catch (e) { setToast('No se pudo guardar: ' + String(e)); saveSnapshot(r); setPending(r); }
     }
   }
-
+  function addLap(kind: 'lap' | 'rest') {
+    if (!recording.current) return;
+    rec.current.addLap(Date.now(), kind);
+    setToast(kind === 'rest' ? 'Descanso marcado: midiendo HRR…' : 'Lap marcado');
+    setTick((x) => x + 1);
+  }
   async function recover() {
     if (!pending) return;
-    try { await saveSession(pending, sport); setSessions(listSessions()); setPending(null); setMsg('Sesión recuperada y guardada.'); }
-    catch (e) { setMsg('No se pudo guardar: ' + String(e)); }
+    try { await saveSession(pending, sport); setSessions(listSessions()); setPending(null); setToast('Sesión recuperada y guardada.'); }
+    catch (e) { setToast('No se pudo guardar: ' + String(e)); }
   }
-  function discard() { clearSnapshot(); setPending(null); }
+  async function loadSampleData() {
+    const gen = new DemoGenerator('train');
+    const r = new Recorder();
+    const start = Date.now() - 1800_000;
+    for (let s = 0; s < 1800; s++) {
+      r.addPacket(gen.nextPacket(), start + s * 1000);
+      if (s === 900) r.addLap(start + s * 1000, 'rest', 'Descanso 1');
+    }
+    try {
+      await saveSession(r, 'training', { deviceName: 'Demo', isDemo: true });
+      setSessions(listSessions()); setShowSettings(false); setToast('Sesión de ejemplo creada.');
+    } catch (e) { setToast(String(e)); }
+  }
 
   return (
     <main>
-      <h1>XOSS Recorder</h1>
+      <div className="topbar">
+        <h1><IconHeart className={hr ? 'pulse' : ''} /> XOSS Recorder</h1>
+        <div className="actions">
+          {meta.battery !== null && <span className="pill"><IconBattery size={15} /> {meta.battery}%</span>}
+          <button className="icon-btn" onClick={() => setShowDiag(true)} aria-label="Diagnóstico BLE"><IconCpu /></button>
+          <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Ajustes"><IconSettings /></button>
+        </div>
+      </div>
       <nav className="tabs">
         <button className={tab === 'train' ? '' : 'sec'} onClick={() => setTab('train')}>Entreno</button>
         <button className={tab === 'morning' ? '' : 'sec'} onClick={() => setTab('morning')}>Mañana (HRV)</button>
       </nav>
-      <div hidden={tab !== 'morning'}><Morning sensor={sensor.current} connected={connected} /></div>
+      <div hidden={tab !== 'morning'}>
+        <Morning sensor={sensor.current} connected={connected} isDemo={sensor.current.demo} histVersion={histVersion} onToast={setToast} />
+      </div>
       <div hidden={tab !== 'train'}>
-      <section className="card">
-        <div className="big">{hr ?? '--'}</div>
-        <div className="mut">{state}</div>
-      </section>
-      <section className="card grid">
-        <div><b>{fmtDur(dur)}</b><span>duración</span></div>
-        <div><b>{rrN}</b><span>latidos RR</span></div>
-        <div><b>{rmssd === null ? '--' : rmssd.toFixed(0)}</b><span>RMSSD ms</span></div>
-        <div><b>{art === null ? '--' : art.toFixed(0)}</b><span>artefactos %</span></div>
-      </section>
-      <div className="row">
-        <button onClick={connect} disabled={connected}>{connected ? 'Banda conectada' : 'Conectar banda'}</button>
-        <button className={isRec ? 'stop' : 'sec'} onClick={toggleRec} disabled={!connected}>{isRec ? '■ Detener y guardar' : '● Grabar'}</button>
-      </div>
-      <div className="row">
-        <select value={sport} onChange={(e) => setSport(e.target.value as Sport)} disabled={isRec}>
-          <option value="training">Entrenamiento</option>
-          <option value="running">Correr</option>
-          <option value="cycling">Ciclismo</option>
-          <option value="generic">Genérico</option>
-        </select>
-      </div>
-      {msg && <p className="mut">{msg}</p>}
-      {pending && (
         <section className="card">
-          <p>Hay una grabación sin guardar de una sesión anterior ({pending.hr.length} muestras).</p>
-          <div className="row"><button className="sec" onClick={recover}>Recuperar</button><button className="sec" onClick={discard}>Descartar</button></div>
-        </section>
-      )}
-      <h2>Sesiones</h2>
-      {sessions.length === 0 && <p className="mut">Aún no hay sesiones.</p>}
-      {sessions.map((s) => (
-        <section className="card" key={s.id}>
-          <b>{new Date(s.startMs).toLocaleString()}</b>
-          <div className="mut">{fmtDur(s.durSec)} · FC {s.avgHr} media / {s.maxHr} máx · {s.rrCount} RR{s.rmssd !== null ? ` · RMSSD ${s.rmssd.toFixed(0)} ms` : ''}</div>
-          <div className="row">
-            <button className="sec" onClick={() => shareSession(s).catch((e) => setMsg(String(e)))}>Compartir .fit</button>
-            <button className="sec" onClick={async () => { await deleteSession(s); setSessions(listSessions()); }}>Borrar</button>
+          <div className="big">{hr ?? '--'}<small> ppm{zoneIdx >= 0 ? ` · ${ZONE_META[zoneIdx].name}` : ''}</small></div>
+          <div className="mut"><span className={`dot ${connected ? 'on' : ''}`} /> {state}
+            {lastPacket?.contact === false && ' · sin contacto con la piel'}
+            {meta.rsc && ` · ${meta.rsc.cadenceSpm} spm`}
           </div>
+          <HrLiveChart samples={isRec ? rec.current.hr : previewHr.current} laps={live.laps} bounds={bounds} />
         </section>
-      ))}
+        <section className="card grid">
+          <div><b>{fmtDur(dur)}</b><span>duración</span></div>
+          <div><b>{live.rrN}</b><span>latidos RR</span></div>
+          <div><b>{live.full ? live.full.rmssd.toFixed(0) : '--'}</b><span>RMSSD ms</span></div>
+          <div><b>{live.full?.dfa?.valid ? live.full.dfa.alpha1.toFixed(2) : '--'}</b><span>DFA α1</span></div>
+          <div><b>{live.zt.trimpBanister.toFixed(1)}</b><span>TRIMP</span></div>
+          <div><b>{live.full?.freq ? live.full.freq.edrRpm.toFixed(0) : '--'}</b><span>resp. rpm</span></div>
+          <div><b>{live.full ? live.full.sqi.artifactPct.toFixed(0) : '--'}</b><span>artefactos %</span></div>
+          <div><b>{rec.current.energyKj ?? '--'}</b><span>energía kJ</span></div>
+        </section>
+        {isRec && <section className="card"><ZoneBars zones={live.zt.zones} /></section>}
+        <div className="row">
+          <button onClick={connect} disabled={connected}>{connected ? 'Banda conectada' : 'Conectar banda'}</button>
+          <button className={isRec ? 'stop' : 'sec'} onClick={toggleRec} disabled={!connected}>{isRec ? '■ Detener y guardar' : '● Grabar'}</button>
+          {isRec && <button className="sec" onClick={() => addLap('lap')}><IconFlag /> Lap</button>}
+          {isRec && <button className="sec" onClick={() => addLap('rest')}><IconFlag /> Descanso/HRR</button>}
+        </div>
+        <div className="row">
+          <select value={sport} onChange={(e) => setSport(e.target.value as Sport)} disabled={isRec} aria-label="Deporte">
+            {(Object.keys(SPORT_NAME) as Sport[]).map((k) => <option key={k} value={k}>{SPORT_NAME[k]}</option>)}
+          </select>
+        </div>
+        {pending && (
+          <section className="card">
+            <p>Hay una grabación sin guardar de una sesión anterior ({pending.hr.length} muestras).</p>
+            <div className="row">
+              <button className="sec" onClick={recover}>Recuperar</button>
+              <button className="sec" onClick={() => { clearSnapshot(); setPending(null); }}>Descartar</button>
+            </div>
+          </section>
+        )}
+        <h2>Sesiones</h2>
+        {sessions.length === 0 && <p className="mut">Aún no hay sesiones.</p>}
+        {sessions.map((s) => (
+          <section className="card" key={s.id}>
+            <b>{new Date(s.startMs).toLocaleString()}</b>
+            <div className="mut">
+              {fmtDur(s.durSec)} · FC {s.avgHr}/{s.maxHr} · {s.rrCount} RR
+              {s.rmssd != null ? ` · RMSSD ${s.rmssd.toFixed(0)} ms` : ''}
+              {s.trimpBanister != null ? ` · TRIMP ${s.trimpBanister.toFixed(0)}` : ''}
+              {s.isDemo ? ' · demo' : ''}
+            </div>
+            <div className="row">
+              <button className="sec" onClick={() => setDetail(s)}>Detalle</button>
+              <button className="sec" onClick={() => setDetail(s)}><IconShare /> Exportar</button>
+              <button className="sec" onClick={async () => { await deleteSession(s); setSessions(listSessions()); }}><IconTrash /> Borrar</button>
+            </div>
+          </section>
+        ))}
       </div>
+      <DiagnosticsSheet open={showDiag} onClose={() => setShowDiag(false)} connected={connected}
+        sensorName={sensor.current.name} meta={meta} lastPacket={lastPacket} />
+      <SettingsSheet open={showSettings} onClose={() => setShowSettings(false)}
+        profile={profile} onProfileChange={(p) => { setProfile(p); saveProfile(p); }}
+        theme={theme} onThemeChange={setTheme}
+        isDemo={sensor.current.demo} onToggleDemo={toggleDemo}
+        onLoadSampleData={loadSampleData}
+        onClearAll={() => { clearAllData(); setSessions([]); setHistVersion((v) => v + 1); setShowSettings(false); setToast('Datos borrados.'); }} />
+      <SessionDetailSheet session={detail} onClose={() => setDetail(null)} onToast={setToast} />
+      {toast && <div className="toast" role="status">{toast}</div>}
     </main>
   );
 }

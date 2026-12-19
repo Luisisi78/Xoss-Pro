@@ -2,6 +2,9 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { recorderToFit, type Sport } from './core/fit.ts';
 import { Recorder, summarize, type RecorderData } from './core/recorder.ts';
+import { DEFAULT_PROFILE, toRrTimestampsCsv, toScientificCsv, type AthleteProfile, type SessionExportPayload } from './core/analytics.ts';
+import { computeCardiacDrift, computeHrr, computeOnKinetics } from './core/analytics.ts';
+import { fullHrv } from './core/hrv.ts';
 import type { MorningResult, ReadinessStatus } from './core/morning.ts';
 
 export interface SessionMeta {
@@ -12,12 +15,35 @@ export interface SessionMeta {
   durSec: number;
   avgHr: number;
   maxHr: number;
+  minHr?: number;
   rrCount: number;
   rmssd: number | null;
+  energyKj?: number | null;
+  trimpBanister?: number;
+  trimpEdwards?: number;
+  dfaAlpha1?: number | null;
+  edrRpm?: number | null;
+  sd1?: number | null;
+  sd2?: number | null;
+  baevskySi?: number | null;
+  sampEn?: number | null;
+  driftPct?: number | null;
+  avgCadenceSpm?: number | null;
+  lapsCount?: number;
+  contactLossCount?: number;
+  hrr60?: number | null;
+  hrr120?: number | null;
+  tauSec?: number | null;
+  onKinetics63?: number | null;
+  deviceName?: string;
+  deviceFirmware?: string;
+  isDemo?: boolean;
 }
 
 const INDEX_KEY = 'xoss_sessions';
 const SNAP_KEY = 'xoss_snapshot';
+const PROFILE_KEY = 'xoss_profile';
+const THEME_KEY = 'xoss_theme';
 
 function b64(bytes: Uint8Array): string {
   let s = '';
@@ -37,15 +63,32 @@ function stamp(ms: number): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-export async function saveSession(rec: Recorder, sport: Sport): Promise<SessionMeta> {
-  const s = summarize(rec);
+export async function saveSession(rec: Recorder, sport: Sport, extra: { deviceName?: string; deviceFirmware?: string; isDemo?: boolean } = {}): Promise<SessionMeta> {
+  const s = summarize(rec, loadProfile());
   const fit = recorderToFit(rec, { sport });
   const file = `xoss_${stamp(s.startMs)}.fit`;
   await Filesystem.writeFile({ path: `sessions/${file}`, data: b64(fit), directory: Directory.Data, recursive: true });
+  const full = fullHrv(rec.rr.map((x) => x.ms), rec.contactLoss);
+  const drift = computeCardiacDrift(rec.hr);
+  const hrr = computeHrr(rec.hr, rec.laps)[0];
+  const onk = computeOnKinetics(rec.hr);
   const meta: SessionMeta = {
     id: String(s.startMs), file, sport, startMs: s.startMs, durSec: s.durSec, avgHr: s.avgHr, maxHr: s.maxHr,
-    rrCount: s.rrCount, rmssd: s.hrv ? s.hrv.rmssd : null
+    minHr: s.minHr, rrCount: s.rrCount, rmssd: s.hrv ? s.hrv.rmssd : null,
+    energyKj: s.energyKj, trimpBanister: s.trimpBanister, trimpEdwards: s.trimpEdwards,
+    dfaAlpha1: full?.dfa?.valid ? full.dfa.alpha1 : null,
+    edrRpm: full?.freq ? full.freq.edrRpm : null,
+    sd1: full?.poincare?.sd1 ?? null, sd2: full?.poincare?.sd2 ?? null,
+    baevskySi: full?.baevskySi ?? null, sampEn: full?.sampEn ?? null,
+    driftPct: drift?.driftPct ?? null, avgCadenceSpm: s.avgCadenceSpm,
+    lapsCount: s.lapsCount, contactLossCount: s.contactLoss,
+    hrr60: hrr?.drop60 ?? null, hrr120: hrr?.drop120 ?? null, tauSec: hrr?.tauSec ?? null,
+    onKinetics63: onk.t63, deviceName: extra.deviceName, deviceFirmware: extra.deviceFirmware, isDemo: extra.isDemo
   };
+  try {
+    const payload: SessionExportPayload = { meta: { ...meta }, hr: rec.hr, rr: rec.rr, laps: rec.laps, rsc: rec.rsc };
+    await Filesystem.writeFile({ path: `sessions/${file}.json`, data: JSON.stringify(payload), directory: Directory.Data, recursive: true, encoding: Encoding.UTF8 });
+  } catch { /* payload opcional */ }
   writeIndex([meta, ...listSessions()]);
   clearSnapshot();
   return meta;
@@ -122,4 +165,46 @@ export async function shareMorningRr(m: MorningRecord): Promise<void> {
 export async function deleteMorning(m: MorningRecord): Promise<void> {
   try { await Filesystem.deleteFile({ path: `morning/${m.file}`, directory: Directory.Data }); } catch { /* ya no existe */ }
   localStorage.setItem(MORNING_KEY, JSON.stringify(listMorning().filter((x) => x.id !== m.id)));
+}
+
+
+/* ---------- Perfil, tema y exportaciones ---------- */
+export function loadProfile(): AthleteProfile {
+  try { return { ...DEFAULT_PROFILE, ...(JSON.parse(localStorage.getItem(PROFILE_KEY) ?? '{}') as Partial<AthleteProfile>) }; }
+  catch { return { ...DEFAULT_PROFILE }; }
+}
+export function saveProfile(p: AthleteProfile) { localStorage.setItem(PROFILE_KEY, JSON.stringify(p)); }
+export function loadTheme(): 'dark' | 'light' { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; }
+export function saveTheme(t: 'dark' | 'light') { localStorage.setItem(THEME_KEY, t); }
+
+export async function loadSessionPayload(m: SessionMeta): Promise<SessionExportPayload | null> {
+  try {
+    const r = await Filesystem.readFile({ path: `sessions/${m.file}.json`, directory: Directory.Data, encoding: Encoding.UTF8 });
+    return JSON.parse(r.data as string) as SessionExportPayload;
+  } catch { return null; }
+}
+
+async function shareText(name: string, text: string): Promise<void> {
+  try {
+    const out = await Filesystem.writeFile({ path: name, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
+    await Share.share({ title: name, files: [out.uri] });
+  } catch {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+    URL.revokeObjectURL(url);
+  }
+}
+export async function shareSessionExport(m: SessionMeta, kind: 'fit' | 'csv' | 'rr' | 'kubios' | 'json'): Promise<void> {
+  if (kind === 'fit') return shareSession(m);
+  const payload = await loadSessionPayload(m);
+  if (!payload) throw new Error('Sin datos crudos guardados para esta sesión');
+  const base = m.file.replace(/\.fit$/, '');
+  if (kind === 'csv') return shareText(`${base}.csv`, toScientificCsv(payload.hr, payload.rr, payload.laps, payload.rsc));
+  if (kind === 'rr') return shareText(`${base}_rr.csv`, toRrTimestampsCsv(payload.rr));
+  if (kind === 'kubios') return shareText(`${base}_rr.txt`, payload.rr.map((x) => x.ms.toFixed(1)).join('\n') + '\n');
+  return shareText(`${base}.json`, JSON.stringify(payload, null, 2));
+}
+
+export function clearAllData() {
+  for (const k of [INDEX_KEY, SNAP_KEY, MORNING_KEY]) localStorage.removeItem(k);
 }

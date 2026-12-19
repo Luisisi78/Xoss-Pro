@@ -75,7 +75,7 @@ export function recorderToFit(rec: Recorder, opts: { sport?: Sport; deviceName?:
   const EV: Field[] = [[253, 'u32'], [0, 'enum'], [1, 'enum']];
   w.define(2, 21, EV); w.data(2, EV, [t0, 0, 0]);
 
-  const REC: Field[] = [[253, 'u32'], [3, 'u8']];
+  const REC: Field[] = [[253, 'u32'], [3, 'u8'], [4, 'u8']];
   const HRV: Field[] = [[0, 'u16', 5]];
   w.define(3, 20, REC); w.define(4, 78, HRV);
 
@@ -91,7 +91,11 @@ export function recorderToFit(rec: Recorder, opts: { sport?: Sport; deviceName?:
   const hrVals: number[] = [];
   for (const s of secs) {
     const h = hrBySec.get(s);
-    if (h !== undefined) { w.data(3, REC, [s, h]); hrVals.push(h); }
+    if (h !== undefined) {
+      const cad = rec.rsc.filter((x) => fitTs(x.t) === s).pop();
+      w.data(3, REC, [s, h, cad ? Math.min(254, cad.cadenceSpm) : 255]);
+      hrVals.push(h);
+    }
     const rr = rrBySec.get(s) ?? [];
     for (let i = 0; i < rr.length; i += 5) {
       const chunk = rr.slice(i, i + 5).map((ms) => Math.min(65534, Math.round(ms)));
@@ -106,10 +110,18 @@ export function recorderToFit(rec: Recorder, opts: { sport?: Sport; deviceName?:
   w.data(2, EV, [t1, 0, 4]);
 
   const LAP: Field[] = [[253, 'u32'], [2, 'u32'], [7, 'u32'], [8, 'u32'], [0, 'enum'], [1, 'enum'], [15, 'u8'], [16, 'u8']];
-  w.define(5, 19, LAP); w.data(5, LAP, [t1, t0, elapsed, elapsed, 9, 1, avg, max]);
+  w.define(5, 19, LAP);
+  const lapBounds = [t0, ...rec.laps.map((l) => fitTs(l.t)).filter((x) => x > t0 && x < t1), t1];
+  for (let i = 0; i + 1 < lapBounds.length; i++) {
+    const a = lapBounds[i], b = lapBounds[i + 1];
+    const vals = rec.hr.filter((x) => fitTs(x.t) >= a && fitTs(x.t) < b).map((x) => x.hr);
+    const la = vals.length ? Math.round(vals.reduce((x, y) => x + y, 0) / vals.length) : avg;
+    const lm = vals.length ? Math.max(...vals) : max;
+    w.data(5, LAP, [b, a, (b - a) * 1000, (b - a) * 1000, 9, 1, la, lm]);
+  }
 
-  const SES: Field[] = [[253, 'u32'], [2, 'u32'], [7, 'u32'], [8, 'u32'], [5, 'enum'], [6, 'enum'], [16, 'u8'], [17, 'u8'], [64, 'u8'], [0, 'enum'], [1, 'enum']];
-  w.define(6, 18, SES); w.data(6, SES, [t1, t0, elapsed, elapsed, sport[0], sport[1], avg, max, min, 8, 1]);
+  const SES: Field[] = [[253, 'u32'], [2, 'u32'], [7, 'u32'], [8, 'u32'], [5, 'enum'], [6, 'enum'], [16, 'u8'], [17, 'u8'], [64, 'u8'], [11, 'u16'], [0, 'enum'], [1, 'enum']];
+  w.define(6, 18, SES); w.data(6, SES, [t1, t0, elapsed, elapsed, sport[0], sport[1], avg, max, min, rec.energyKj ? Math.round(rec.energyKj / 4.184) : 0, 8, 1]);
 
   const ACT: Field[] = [[253, 'u32'], [0, 'u32'], [1, 'u16'], [2, 'enum'], [3, 'enum'], [4, 'enum']];
   w.define(7, 34, ACT); w.data(7, ACT, [t1, elapsed, 1, 0, 26, 1]);
