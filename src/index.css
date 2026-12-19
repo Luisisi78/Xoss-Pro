@@ -13,3 +13,5 @@ h1{font-size:18px;margin:0 0 12px}h2{font-size:16px;margin:20px 0 4px}
 button,select{font:inherit;border:0;border-radius:12px;padding:12px 16px;font-weight:600}
 button{background:var(--acc);color:#fff}button.sec{background:var(--card);color:var(--fg)}button.stop{background:#374151;color:#fff}
 button:disabled{opacity:.45}select{background:var(--card);color:var(--fg)}
+.tabs{display:flex;gap:8px;margin-bottom:8px}.tabs button{flex:1}
+[hidden]{display:none!important}

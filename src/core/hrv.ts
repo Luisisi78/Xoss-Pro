@@ -8,15 +8,19 @@ export interface HrvMetrics {
   pnn50: number;
 }
 
-/** Filtro simple de artefactos: rango fisiológico y salto >20 % respecto al RR válido previo. */
+/**
+ * Filtro de artefactos: fuera de rango fisiológico (300–2000 ms) o desviado >20 % de la mediana
+ * de sus 5 latidos vecinos. La mediana local evita que un valor atípico "contamine" a los siguientes.
+ */
 export function cleanRR(ms: number[]): number[] {
   const out: number[] = [];
-  let prev: number | null = null;
-  for (const x of ms) {
+  for (let i = 0; i < ms.length; i++) {
+    const x = ms[i];
     if (x < 300 || x > 2000) continue;
-    if (prev !== null && Math.abs(x - prev) / prev > 0.2) continue;
+    const w = ms.slice(Math.max(0, i - 2), Math.min(ms.length, i + 3)).sort((a, b) => a - b);
+    const med = w.length % 2 ? w[(w.length - 1) / 2] : (w[w.length / 2 - 1] + w[w.length / 2]) / 2;
+    if (Math.abs(x - med) / med > 0.2) continue;
     out.push(x);
-    prev = x;
   }
   return out;
 }

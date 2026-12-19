@@ -69,3 +69,43 @@ test('sync: recupera desfase de 95 s', () => {
   const r = findOffset(a, b);
   assert.equal(r.lag, 95); assert.ok(r.r > 0.99);
 });
+
+import { analyzeMorning, readiness } from '../src/core/morning.ts';
+
+test('lectura matutina: descarta estabilización, RMSSD 40 en ventana y es válida', () => {
+  const t0 = 1_000_000_000_000;
+  const rr: { t: number; ms: number }[] = [], hr: { t: number; hr: number }[] = [];
+  let t = t0, i = 0;
+  while (t < t0 + 60_000 + 180_000) {
+    const ms = t < t0 + 60_000 ? 700 : (i % 2 ? 1040 : 1000); // primeros 60 s distintos: deben quedar fuera
+    t += ms; i++;
+    rr.push({ t, ms }); hr.push({ t, hr: Math.round(60000 / ms) });
+  }
+  const r = analyzeMorning({ hr, rr }, t0, 60, 180);
+  assert.ok(r.valid, r.reason);
+  assert.ok(Math.abs(r.rmssd - 40) < 1, 'rmssd ' + r.rmssd);
+  assert.ok(Math.abs(r.lnRmssd - Math.log(r.rmssd)) < 1e-12);
+  assert.ok(r.meanHr > 55 && r.meanHr < 62);
+});
+
+test('lectura matutina: inválida con artefactos o señal incompleta', () => {
+  const t0 = 1_000_000_000_000;
+  const mk = (every: number, stopAt = Infinity) => {
+    const rr: { t: number; ms: number }[] = []; let t = t0 + 60_000, k = 0;
+    while (t < t0 + 240_000 && t < stopAt) { const ms = k % every === 0 ? 1600 : 1000; t += ms; k++; rr.push({ t, ms }); }
+    return { hr: [], rr };
+  };
+  const noisy = analyzeMorning(mk(5), t0, 60, 180);
+  assert.equal(noisy.valid, false);
+  const short = analyzeMorning(mk(1_000_000, t0 + 60_000 + 60_000), t0, 60, 180);
+  assert.equal(short.valid, false);
+});
+
+test('readiness: línea base mínima y clasificación por z', () => {
+  const base = [4.0, 4.1, 3.9, 4.05, 3.95, 4.0, 4.1, 3.9];
+  assert.equal(readiness(base.slice(0, 4), 4.0).status, 'sin-base');
+  assert.equal(readiness(base, 4.0).status, 'normal');
+  assert.equal(readiness(base, 3.7).status, 'baja');
+  assert.equal(readiness(base, 4.4).status, 'alta');
+  assert.ok(readiness(base, 4.0).z7 !== null);
+});

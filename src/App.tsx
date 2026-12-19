@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { HrSensor } from './ble';
+import Morning from './Morning';
 import { Recorder, summarize } from './core/recorder';
 import { hrvMetrics } from './core/hrv';
+import { parseHeartRateMeasurement } from './core/hr';
 import type { Sport } from './core/fit';
 import { clearSnapshot, deleteSession, listSessions, loadSnapshot, saveSession, saveSnapshot, shareSession, type SessionMeta } from './storage';
 
@@ -29,21 +31,16 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionMeta[]>(listSessions());
   const [pending, setPending] = useState<Recorder | null>(loadSnapshot());
   const [msg, setMsg] = useState('');
+  const [tab, setTab] = useState<'train' | 'morning'>('train');
 
   useEffect(() => {
     const s = sensor.current;
     s.onState = (x) => { setState(x); setConnected(x.startsWith('Conectado') || x === 'Reconectando…'); };
-    s.onPacket = (dv) => {
-      if (recording.current) {
-        const p = rec.current.addPacket(dv, Date.now());
-        setHr(p.hr > 0 && p.contact !== false ? p.hr : null);
-      } else {
-        // fuera de grabación solo mostramos FC en vivo
-        const tmp = new Recorder();
-        const p = tmp.addPacket(dv);
-        setHr(p.hr > 0 && p.contact !== false ? p.hr : null);
-      }
-    };
+    const unsub = s.subscribe((dv) => {
+      const p = parseHeartRateMeasurement(dv);
+      if (recording.current) rec.current.addPacket(dv, Date.now());
+      setHr(p.hr > 0 && p.contact !== false ? p.hr : null);
+    });
     const tick = setInterval(() => {
       if (recording.current) setDur(Math.floor((Date.now() - t0.current) / 1000));
       setRrN(rec.current.rr.length);
@@ -52,7 +49,7 @@ export default function App() {
       setArt(m ? m.artifactPct : null);
     }, 1000);
     const snap = setInterval(() => { if (recording.current && rec.current.hr.length) saveSnapshot(rec.current); }, 10000);
-    return () => { clearInterval(tick); clearInterval(snap); };
+    return () => { unsub(); clearInterval(tick); clearInterval(snap); };
   }, []);
 
   async function connect() {
@@ -88,6 +85,12 @@ export default function App() {
   return (
     <main>
       <h1>XOSS Recorder</h1>
+      <nav className="tabs">
+        <button className={tab === 'train' ? '' : 'sec'} onClick={() => setTab('train')}>Entreno</button>
+        <button className={tab === 'morning' ? '' : 'sec'} onClick={() => setTab('morning')}>Mañana (HRV)</button>
+      </nav>
+      <div hidden={tab !== 'morning'}><Morning sensor={sensor.current} connected={connected} /></div>
+      <div hidden={tab !== 'train'}>
       <section className="card">
         <div className="big">{hr ?? '--'}</div>
         <div className="mut">{state}</div>
@@ -129,6 +132,7 @@ export default function App() {
           </div>
         </section>
       ))}
+      </div>
     </main>
   );
 }

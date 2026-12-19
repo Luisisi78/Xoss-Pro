@@ -9,8 +9,14 @@ export class HrSensor {
   private deviceId: string | null = null;
   private want = false;
   private retry = 0;
-  onPacket: (dv: DataView) => void = () => {};
+  private listeners = new Set<(dv: DataView) => void>();
   onState: (s: string) => void = () => {};
+
+  /** Varias pantallas pueden escuchar los paquetes a la vez. Devuelve la función para cancelar. */
+  subscribe(f: (dv: DataView) => void): () => void {
+    this.listeners.add(f);
+    return () => { this.listeners.delete(f); };
+  }
 
   async connect(): Promise<void> {
     await BleClient.initialize();
@@ -26,7 +32,7 @@ export class HrSensor {
     const id = this.deviceId;
     if (!id) return;
     await BleClient.connect(id, () => this.lost());
-    await BleClient.startNotifications(id, HR_SERVICE, HR_MEASUREMENT, (v) => this.onPacket(v));
+    await BleClient.startNotifications(id, HR_SERVICE, HR_MEASUREMENT, (v) => this.listeners.forEach((f) => f(v)));
     this.retry = 0;
     this.onState('Conectado: ' + this.name);
   }
