@@ -5,6 +5,7 @@ import { fullHrv } from '../core/hrv.ts';
 import { DfaChart, HrLiveChart, PoincareChart, SpectrumChart, ZoneBars } from './Charts.tsx';
 import { computeZonesAndTrimp, zoneBounds } from '../core/analytics.ts';
 import { IconClose, IconShare } from './Icons.tsx';
+import MetricLabel from './MetricLabel.tsx';
 
 const fmtDur = (s: number) => `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const num = (v: number | null | undefined, d = 0) => (v == null ? '—' : v.toFixed(d));
@@ -34,14 +35,14 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
           <button className="icon-btn" onClick={onClose} aria-label="Cerrar"><IconClose /></button>
         </div>
         <div className="grid">
-          <div><b>{num(session.rmssd)}</b><span>RMSSD ms</span></div>
-          <div><b>{num(session.trimpBanister, 1)}</b><span>TRIMP Banister</span></div>
-          <div><b>{num(session.trimpEdwards, 1)}</b><span>TRIMP Edwards</span></div>
-          <div><b>{num(session.dfaAlpha1, 2)}</b><span>DFA α1</span></div>
-          <div><b>{num(session.edrRpm, 1)}</b><span>resp. rpm</span></div>
-          <div><b>{num(session.driftPct, 1)}</b><span>deriva %</span></div>
-          <div><b>{num(session.hrr60)}</b><span>HRR 60 s</span></div>
-          <div><b>{num(session.tauSec)}</b><span>τ HRR s</span></div>
+          <div><b>{num(session.rmssd)}</b><MetricLabel label="RMSSD ms" info="Variabilidad de corto plazo calculada a partir de diferencias sucesivas entre intervalos RR." /></div>
+          <div><b>{num(session.trimpBanister, 1)}</b><MetricLabel label="TRIMP Banister" info="Carga interna por FC, duración y ponderación exponencial de la reserva cardíaca." /></div>
+          <div><b>{num(session.trimpEdwards, 1)}</b><MetricLabel label="TRIMP Edwards" info="Carga calculada sumando minutos en cada zona multiplicados por el nivel de zona." /></div>
+          <div><b>{num(session.dfaAlpha1, 2)}</b><MetricLabel label="DFA α1" info="Exponente de correlación fractal de corto plazo; los valores de referencia no son umbrales diagnósticos." /></div>
+          <div><b>{num(session.edrRpm, 1)}</b><MetricLabel label="resp. rpm" info="Frecuencia respiratoria estimada por EDR a partir de la variación de los RR." /></div>
+          <div><b>{num(session.driftPct, 1)}</b><MetricLabel label="deriva %" info="Cambio porcentual de FC media entre la primera y segunda mitad de la sesión, tras descartar el inicio." /></div>
+          <div><b>{num(session.hrr60)}</b><MetricLabel label="HRR 60 s" info="Descenso de FC durante los primeros 60 segundos tras marcar un descanso." /></div>
+          <div><b>{num(session.tauSec)}</b><MetricLabel label="τ HRR s" info="Constante de tiempo estimada del descenso de FC; depende de la calidad y duración de la recuperación." /></div>
         </div>
         {payload && zones && (
           <>

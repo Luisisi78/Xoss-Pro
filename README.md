@@ -68,3 +68,10 @@ npx cap add android && npm run android:sync && npx cap open android
 - Mantiene la pantalla encendida mientras graba; aún no hay servicio en primer plano, así que
   con la pantalla apagada Android puede pausar la grabación.
 - El APK es de depuración (firma debug), suficiente para uso personal.
+
+## Mejoras de perfil, energía y gráficas
+
+- El perfil fisiológico permite editar FC máxima (100–240 ppm; admite 210), FC de reposo, edad, peso, estatura, sexo, método de zonas y referencias opcionales VT1/VT2. Los cambios se validan y guardan al pulsar **Guardar perfil**.
+- Las gráficas de FC y Poincaré permiten tocar/deslizar sobre la serie para consultar la muestra y sus valores.
+- La energía muestra el campo estándar BLE **Energy Expended** cuando la banda lo transmite. Si no lo transmite, la app puede mostrar una estimación basada en FC, peso, edad y sexo, siempre etiquetada como estimada. No equivale a una medición directa.
+- Los indicadores principales incluyen ayuda contextual con definición e interpretación. Los umbrales fisiológicos son orientativos y no diagnósticos.

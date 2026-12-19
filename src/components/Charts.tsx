@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { PointerEvent } from 'react';
 import type { DfaPoint, FreqMetrics, PoincareMetrics } from '../core/hrv.ts';
 import type { ZoneSummary } from '../core/analytics.ts';
 import type { HrSample, LapMark } from '../core/recorder.ts';
@@ -27,6 +28,7 @@ export function HrLiveChart({ samples, laps = [], bounds, height = 96 }: {
   samples: HrSample[]; laps?: LapMark[]; bounds: Array<[number, number]>; height?: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; sample: HrSample } | null>(null);
   useEffect(() => {
     const canvas = ref.current; if (!canvas) return;
     const ctx = setupCanvas(canvas, height); if (!ctx) return;
@@ -47,7 +49,19 @@ export function HrLiveChart({ samples, laps = [], bounds, height = 96 }: {
     ctx.strokeStyle = cssVar('--mut', '#8b93a7'); ctx.lineWidth = 1;
     for (const lap of laps) { ctx.beginPath(); ctx.moveTo(x(lap.t), 0); ctx.lineTo(x(lap.t), height); ctx.stroke(); }
   }, [samples, laps, bounds, height]);
-  return <canvas ref={ref} style={{ width: '100%', height }} role="img" aria-label="Gráfica de frecuencia cardíaca" />;
+  const move = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!samples.length) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const t0 = samples[0].t, t1 = Math.max(samples[samples.length - 1].t, t0 + 1000);
+    const t = t0 + Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * (t1 - t0);
+    let nearest = samples[0];
+    for (const sample of samples) if (Math.abs(sample.t - t) < Math.abs(nearest.t - t)) nearest = sample;
+    setHover({ x: Math.max(0, Math.min(rect.width - 100, e.clientX - rect.left)), y: Math.max(0, e.clientY - rect.top), sample: nearest });
+  };
+  return <div className="interactive-chart" onPointerLeave={() => setHover(null)}>
+    <canvas ref={ref} onPointerMove={move} style={{ width: '100%', height, touchAction: 'pan-y' }} role="img" aria-label="Gráfica interactiva de frecuencia cardíaca; toca un punto para ver sus datos" />
+    {hover && <div className="chart-tooltip" style={{ left: hover.x, top: Math.max(0, Math.min(height - 58, hover.y - 48)) }}><b>{hover.sample.hr} ppm</b><span>{new Date(hover.sample.t).toLocaleTimeString()}</span><span>{((hover.sample.t - (samples[0]?.t ?? hover.sample.t)) / 1000).toFixed(0)} s</span></div>}
+  </div>;
 }
 
 export function ZoneBars({ zones }: { zones: ZoneSummary[] }) {
@@ -66,6 +80,7 @@ export function ZoneBars({ zones }: { zones: ZoneSummary[] }) {
 
 export function PoincareChart({ data, height = 160 }: { data: PoincareMetrics; height?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; point: { x: number; y: number } } | null>(null);
   useEffect(() => {
     const canvas = ref.current; if (!canvas) return;
     const ctx = setupCanvas(canvas, height); if (!ctx) return;
@@ -79,7 +94,14 @@ export function PoincareChart({ data, height = 160 }: { data: PoincareMetrics; h
     ctx.fillStyle = cssVar('--acc', '#ff5a79');
     for (const p of data.points) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 1.8, 0, Math.PI * 2); ctx.fill(); }
   }, [data, height]);
-  return <canvas ref={ref} style={{ width: '100%', height }} role="img" aria-label="Poincaré RR" />;
+  const move = (e: PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect(); if (!data.points.length) return;
+    const vals = data.points.flatMap((p) => [p.x, p.y]); const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+    const v = lo + ((e.clientX - rect.left - 8) / Math.max(1, rect.width - 16)) * span;
+    const point = data.points.reduce((a, b) => Math.abs(b.x - v) < Math.abs(a.x - v) ? b : a);
+    setHover({ x: Math.max(0, Math.min(rect.width - 110, e.clientX - rect.left)), y: Math.max(0, e.clientY - rect.top), point });
+  };
+  return <div className="interactive-chart" onPointerLeave={() => setHover(null)}><canvas ref={ref} onPointerMove={move} style={{ width: '100%', height, touchAction: 'pan-y' }} role="img" aria-label="Gráfica Poincaré interactiva; toca para consultar intervalos RR" />{hover && <div className="chart-tooltip" style={{ left: hover.x, top: Math.max(0, Math.min(height - 58, hover.y - 48)) }}><b>RRn: {hover.point.x.toFixed(0)} ms</b><span>RRn+1: {hover.point.y.toFixed(0)} ms</span><span>Δ: {(hover.point.y - hover.point.x).toFixed(0)} ms</span></div>}</div>;
 }
 
 export function TrendChart({ values, swcLow, swcHigh, height = 70 }: {
@@ -114,6 +136,7 @@ export function TrendChart({ values, swcLow, swcHigh, height = 70 }: {
 
 export function SpectrumChart({ freq, height = 110 }: { freq: FreqMetrics; height?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = useState<{ x: number; point: { f: number; p: number } } | null>(null);
   useEffect(() => {
     const canvas = ref.current; if (!canvas) return;
     const ctx = setupCanvas(canvas, height); if (!ctx) return;
@@ -131,11 +154,18 @@ export function SpectrumChart({ freq, height = 110 }: { freq: FreqMetrics; heigh
     ctx.fillText('LF', X(0.08), height - 3); ctx.fillText('HF', X(0.25), height - 3);
     ctx.fillText(`EDR ${freq.edrRpm.toFixed(1)} rpm`, X(freq.edrHz) - 24, 10);
   }, [freq, height]);
-  return <canvas ref={ref} style={{ width: '100%', height }} role="img" aria-label="Espectro Lomb-Scargle" />;
+  const move = (e: PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect(); const f = Math.max(0, Math.min(.45, ((e.clientX - rect.left - 4) / Math.max(1, rect.width - 8)) * .45));
+    const pts = freq.spectrum.filter((p) => p.f <= .45); if (!pts.length) return;
+    const point = pts.reduce((a, b) => Math.abs(a.f - f) < Math.abs(b.f - f) ? a : b);
+    setHover({ x: Math.max(0, Math.min(rect.width - 100, e.clientX - rect.left)), point });
+  };
+  return <div className="interactive-chart" onPointerLeave={() => setHover(null)}><canvas ref={ref} onPointerMove={move} style={{ width: '100%', height, touchAction: 'pan-y' }} role="img" aria-label="Espectro Lomb-Scargle interactivo" />{hover && <div className="chart-tooltip" style={{ left: hover.x, top: 2 }}><b>{hover.point.f.toFixed(3)} Hz</b><span>Potencia: {hover.point.p.toFixed(4)}</span><span>{(hover.point.f * 60).toFixed(1)} rpm</span></div>}</div>;
 }
 
 export function DfaChart({ points, alpha1, height = 110 }: { points: DfaPoint[]; alpha1: number; height?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = useState<{ x: number; point: DfaPoint } | null>(null);
   useEffect(() => {
     const canvas = ref.current; if (!canvas || points.length < 2) return;
     const ctx = setupCanvas(canvas, height); if (!ctx) return;
@@ -152,5 +182,10 @@ export function DfaChart({ points, alpha1, height = 110 }: { points: DfaPoint[];
     ctx.fillStyle = cssVar('--mut', '#8b93a7'); ctx.font = '11px system-ui';
     ctx.fillText(`α1 = ${alpha1.toFixed(2)}  (VT1≈0.75 · VT2≈0.50)`, 10, 12);
   }, [points, alpha1, height]);
-  return <canvas ref={ref} style={{ width: '100%', height }} role="img" aria-label="DFA alfa 1" />;
+  const move = (e: PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect(); if (!points.length) return;
+    const i = Math.max(0, Math.min(points.length - 1, Math.round(((e.clientX - rect.left) / rect.width) * (points.length - 1))));
+    setHover({ x: Math.max(0, Math.min(rect.width - 105, e.clientX - rect.left)), point: points[i] });
+  };
+  return <div className="interactive-chart" onPointerLeave={() => setHover(null)}><canvas ref={ref} onPointerMove={move} style={{ width: '100%', height, touchAction: 'pan-y' }} role="img" aria-label="DFA alfa 1 interactivo" />{hover && <div className="chart-tooltip" style={{ left: hover.x, top: 2 }}><b>Escala: {hover.point.n} RR</b><span>F(n): {hover.point.f.toFixed(2)}</span><span>α1 global: {alpha1.toFixed(2)}</span></div>}</div>;
 }

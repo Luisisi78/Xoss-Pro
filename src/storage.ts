@@ -169,11 +169,28 @@ export async function deleteMorning(m: MorningRecord): Promise<void> {
 
 
 /* ---------- Perfil, tema y exportaciones ---------- */
+function normalizeProfile(raw: Partial<AthleteProfile>): AthleteProfile {
+  const merged = { ...DEFAULT_PROFILE, ...raw };
+  // Repair legacy/corrupt values (e.g. hrMax=1 or hrRest=5) so they cannot
+  // silently collapse every training zone or make the profile unusable.
+  const hrMax = Number.isFinite(merged.hrMax) && merged.hrMax >= 100 && merged.hrMax <= 240 ? merged.hrMax : DEFAULT_PROFILE.hrMax;
+  const hrRest = Number.isFinite(merged.hrRest) && merged.hrRest >= 25 && merged.hrRest < hrMax ? merged.hrRest : DEFAULT_PROFILE.hrRest;
+  return {
+    ...merged, hrMax, hrRest,
+    sex: merged.sex === 'female' ? 'female' : 'male',
+    zoneMethod: merged.zoneMethod === 'karvonen' ? 'karvonen' : 'pctMax',
+    age: Number.isFinite(merged.age) && (merged.age ?? 0) >= 10 && (merged.age ?? 0) <= 100 ? merged.age : undefined,
+    weightKg: Number.isFinite(merged.weightKg) && (merged.weightKg ?? 0) >= 25 && (merged.weightKg ?? 0) <= 250 ? merged.weightKg : undefined,
+    heightCm: Number.isFinite(merged.heightCm) && (merged.heightCm ?? 0) >= 100 && (merged.heightCm ?? 0) <= 230 ? merged.heightCm : undefined,
+    vt1Hr: Number.isFinite(merged.vt1Hr) && (merged.vt1Hr ?? 0) >= 80 && (merged.vt1Hr ?? 0) <= hrMax ? merged.vt1Hr : null,
+    vt2Hr: Number.isFinite(merged.vt2Hr) && (merged.vt2Hr ?? 0) >= 80 && (merged.vt2Hr ?? 0) <= hrMax ? merged.vt2Hr : null
+  };
+}
 export function loadProfile(): AthleteProfile {
-  try { return { ...DEFAULT_PROFILE, ...(JSON.parse(localStorage.getItem(PROFILE_KEY) ?? '{}') as Partial<AthleteProfile>) }; }
+  try { return normalizeProfile(JSON.parse(localStorage.getItem(PROFILE_KEY) ?? '{}') as Partial<AthleteProfile>); }
   catch { return { ...DEFAULT_PROFILE }; }
 }
-export function saveProfile(p: AthleteProfile) { localStorage.setItem(PROFILE_KEY, JSON.stringify(p)); }
+export function saveProfile(p: AthleteProfile) { localStorage.setItem(PROFILE_KEY, JSON.stringify(normalizeProfile(p))); }
 export function loadTheme(): 'dark' | 'light' { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; }
 export function saveTheme(t: 'dark' | 'light') { localStorage.setItem(THEME_KEY, t); }
 

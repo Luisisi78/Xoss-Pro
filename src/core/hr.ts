@@ -16,7 +16,11 @@ export function parseHeartRateMeasurement(dv: DataView): HrPacket {
   let hr: number;
   if (hr16) { hr = dv.getUint16(i, true); i += 2; } else { hr = dv.getUint8(i); i += 1; }
   let energy: number | null = null;
-  if (flags & 0x08) { energy = dv.getUint16(i, true); i += 2; }
+  if (flags & 0x08) {
+    // Energy Expended is an optional uint16 in kJ; reject truncated packets safely.
+    if (i + 1 < dv.byteLength) { energy = dv.getUint16(i, true); i += 2; }
+    else i = dv.byteLength;
+  }
   const rr: number[] = [];
   if (flags & 0x10) while (i + 1 < dv.byteLength) { rr.push((dv.getUint16(i, true) * 1000) / 1024); i += 2; }
   return { hr, contact, contactSupported, energy, rr, flags };

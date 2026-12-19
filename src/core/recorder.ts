@@ -9,7 +9,7 @@ export interface LapMark { t: number; kind: 'lap' | 'rest'; label: string; hrAtL
 export interface RecorderData {
   hr: HrSample[]; rr: RrSample[]; laps?: LapMark[]; rsc?: RscSample[];
   startMs: number | null; endMs: number | null; packets: number;
-  energyKj?: number | null; contactLoss?: number;
+  energyKj?: number | null; energySource?: 'sensor' | 'estimated' | null; contactLoss?: number;
 }
 
 export class Recorder {
@@ -21,15 +21,28 @@ export class Recorder {
   endMs: number | null = null;
   packets = 0;
   energyKj: number | null = null;
+  energySource: 'sensor' | 'estimated' | null = null;
   contactLoss = 0;
 
-  addPacket(dv: DataView, tMs: number = Date.now()): HrPacket {
+  addPacket(dv: DataView, tMs: number = Date.now(), profile: AthleteProfile = DEFAULT_PROFILE): HrPacket {
     const p = parseHeartRateMeasurement(dv);
     this.packets++;
     if (this.startMs === null) this.startMs = tMs;
     this.endMs = tMs;
     if (p.contact === false) this.contactLoss++;
-    if (p.energy !== null) this.energyKj = p.energy;
+    // BLE Energy Expended (0x2A37, flag bit 3) is cumulative kJ from the sensor.
+    // Preserve valid zero values and mark the source explicitly.
+    if (p.energy !== null) { this.energyKj = p.energy; this.energySource = 'sensor'; }
+    else if (this.energySource !== 'sensor' && p.hr > 0 && profile.weightKg && profile.age) {
+      // Fallback only when the BLE Energy Expended field is absent. Keytel HR model;
+      // this is an estimate and is always labelled as such in the interface.
+      const kcalPerMin = profile.sex === 'female'
+        ? (-20.4022 + 0.4472 * p.hr - 0.1263 * profile.weightKg + 0.074 * profile.age)
+        : (-55.0969 + 0.6309 * p.hr + 0.1988 * profile.weightKg + 0.2017 * profile.age);
+      const estimatedKj = Math.max(0, kcalPerMin) * 4.184 / 60;
+      this.energyKj = (this.energyKj ?? 0) + estimatedKj;
+      this.energySource = 'estimated';
+    }
     if (p.hr > 0 && p.contact !== false) this.hr.push({ t: tMs, hr: p.hr });
     for (const ms of p.rr) this.rr.push({ t: tMs, ms });
     return p;
@@ -45,11 +58,11 @@ export class Recorder {
     const r = new Recorder();
     r.hr = o.hr; r.rr = o.rr; r.laps = o.laps ?? []; r.rsc = o.rsc ?? [];
     r.startMs = o.startMs; r.endMs = o.endMs; r.packets = o.packets;
-    r.energyKj = o.energyKj ?? null; r.contactLoss = o.contactLoss ?? 0;
+    r.energyKj = o.energyKj ?? null; r.energySource = o.energySource ?? (o.energyKj == null ? null : 'sensor'); r.contactLoss = o.contactLoss ?? 0;
     return r;
   }
   toData(): RecorderData {
-    return { hr: this.hr, rr: this.rr, laps: this.laps, rsc: this.rsc, startMs: this.startMs, endMs: this.endMs, packets: this.packets, energyKj: this.energyKj, contactLoss: this.contactLoss };
+    return { hr: this.hr, rr: this.rr, laps: this.laps, rsc: this.rsc, startMs: this.startMs, endMs: this.endMs, packets: this.packets, energyKj: this.energyKj, energySource: this.energySource, contactLoss: this.contactLoss };
   }
 }
 

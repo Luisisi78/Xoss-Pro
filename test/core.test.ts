@@ -220,3 +220,16 @@ test('test ortostático: calcula delta de FC e índice 30:15', () => {
   assert.ok(res.deltaHr > 12);
   assert.ok(res.ratio3015 !== null && res.ratio3015 > 1.2);
 });
+
+test('energía: fallback estimado solo con perfil completo y prioridad de dato BLE', () => {
+  const rec = new Recorder();
+  const profile = { hrMax: 210, hrRest: 55, sex: 'male' as const, zoneMethod: 'karvonen' as const, age: 24, weightKg: 50 };
+  rec.addPacket(pkt(150, []), 1000, profile);
+  assert.equal(rec.energySource, 'estimated');
+  assert.ok((rec.energyKj ?? 0) > 0);
+  rec.addPacket(pkt(150, [], { energy: 123 }), 2000, profile);
+  assert.equal(rec.energyKj, 123);
+  assert.equal(rec.energySource, 'sensor');
+  rec.addPacket(pkt(150, []), 3000, profile);
+  assert.equal(rec.energyKj, 123);
+});

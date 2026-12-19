@@ -15,6 +15,7 @@ import { HrLiveChart, ZoneBars } from './components/Charts.tsx';
 import DiagnosticsSheet from './components/DiagnosticsSheet.tsx';
 import SettingsSheet from './components/SettingsSheet.tsx';
 import SessionDetailSheet from './components/SessionDetailSheet.tsx';
+import MetricLabel from './components/MetricLabel.tsx';
 import { IconBattery, IconCpu, IconFlag, IconHeart, IconSettings, IconShare, IconTrash } from './components/Icons.tsx';
 
 const fmtDur = (s: number) => {
@@ -73,7 +74,7 @@ export default function App() {
       const now = Date.now();
       const p = parseHeartRateMeasurement(dv);
       setLastPacket(p);
-      if (recording.current) rec.current.addPacket(dv, now);
+      if (recording.current) rec.current.addPacket(dv, now, profile);
       if (p.hr > 0 && p.contact !== false) {
         setHr(p.hr);
         previewHr.current = [...previewHr.current.slice(-600), { t: now, hr: p.hr }];
@@ -177,14 +178,14 @@ export default function App() {
           <HrLiveChart samples={isRec ? rec.current.hr : previewHr.current} laps={live.laps} bounds={bounds} />
         </section>
         <section className="card grid">
-          <div><b>{fmtDur(dur)}</b><span>duración</span></div>
-          <div><b>{live.rrN}</b><span>latidos RR</span></div>
-          <div><b>{live.full ? live.full.rmssd.toFixed(0) : '--'}</b><span>RMSSD ms</span></div>
-          <div><b>{live.full?.dfa?.valid ? live.full.dfa.alpha1.toFixed(2) : '--'}</b><span>DFA α1</span></div>
-          <div><b>{live.zt.trimpBanister.toFixed(1)}</b><span>TRIMP</span></div>
-          <div><b>{live.full?.freq ? live.full.freq.edrRpm.toFixed(0) : '--'}</b><span>resp. rpm</span></div>
-          <div><b>{live.full ? live.full.sqi.artifactPct.toFixed(0) : '--'}</b><span>artefactos %</span></div>
-          <div><b>{rec.current.energyKj ?? '--'}</b><span>energía kJ</span></div>
+          <div><b>{fmtDur(dur)}</b><MetricLabel label="duración" info="Tiempo transcurrido desde el inicio de la grabación. No equivale necesariamente al tiempo en movimiento." /></div>
+          <div><b>{live.rrN}</b><MetricLabel label="latidos RR" info="Número de intervalos entre latidos recibidos por Bluetooth. Es la serie usada para calcular HRV." /></div>
+          <div><b>{live.full ? live.full.rmssd.toFixed(0) : '--'}</b><MetricLabel label="RMSSD ms" info="Variabilidad de corto plazo derivada de diferencias sucesivas RR. En reposo, una tendencia personal estable suele ser más útil que comparar con otras personas." /></div>
+          <div><b>{live.full?.dfa?.valid ? live.full.dfa.alpha1.toFixed(2) : '--'}</b><MetricLabel label="DFA α1" info="Exponente de correlación fractal de corto plazo. En ejercicio se ha explorado como indicador de transición fisiológica; valores 0.75 y 0.50 son referencias aproximadas, no umbrales diagnósticos." /></div>
+          <div><b>{live.zt.trimpBanister.toFixed(1)}</b><MetricLabel label="TRIMP" info="Carga interna acumulada a partir de duración e intensidad de FC. Banister pondera exponencialmente la reserva cardíaca." /></div>
+          <div><b>{live.full?.freq ? live.full.freq.edrRpm.toFixed(0) : '--'}</b><MetricLabel label="resp. rpm" info="Frecuencia respiratoria estimada mediante EDR a partir de la modulación de los intervalos RR. Puede ser imprecisa durante movimiento o señal ruidosa." /></div>
+          <div><b>{live.full ? live.full.sqi.artifactPct.toFixed(0) : '--'}</b><MetricLabel label="artefactos %" info="Porcentaje de intervalos RR descartados por valores improbables o irregularidades. Un porcentaje alto reduce la confianza en métricas HRV." /></div>
+          <div><b>{rec.current.energyKj != null ? rec.current.energyKj.toFixed(1) : '--'}</b><MetricLabel label={`energía kJ ${rec.current.energySource === 'estimated' ? '· estimada' : rec.current.energySource === 'sensor' ? '· banda' : ''}`} info="Energía acumulada. Si la banda envía el campo BLE Energy Expended, se muestra la lectura del sensor; si no, se usa una estimación basada en FC, edad, peso y sexo. La estimación no es calorimetría." /></div>
         </section>
         {isRec && <section className="card"><ZoneBars zones={live.zt.zones} /></section>}
         <div className="row">

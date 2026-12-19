@@ -4,8 +4,9 @@ import { classifyRR } from './hrv.ts';
 export interface AthleteProfile {
   hrMax: number; hrRest: number; sex: 'male' | 'female';
   zoneMethod: 'pctMax' | 'karvonen';
+  age?: number; weightKg?: number; heightCm?: number; vt1Hr?: number | null; vt2Hr?: number | null;
 }
-export const DEFAULT_PROFILE: AthleteProfile = { hrMax: 190, hrRest: 55, sex: 'male', zoneMethod: 'pctMax' };
+export const DEFAULT_PROFILE: AthleteProfile = { hrMax: 210, hrRest: 55, sex: 'male', zoneMethod: 'pctMax', age: undefined, weightKg: undefined, heightCm: undefined, vt1Hr: null, vt2Hr: null };
 
 export interface ZoneSummary { zone: number; name: string; low: number; high: number; sec: number; pct: number }
 export interface ZonesTrimp { zones: ZoneSummary[]; trimpBanister: number; trimpEdwards: number; durSec: number }

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/core.test.ts",
+    "test": "node --experimental-strip-types --test test/core.test.ts",
     "android:sync": "npm run build && npx cap sync android"
   },
   "dependencies": {
