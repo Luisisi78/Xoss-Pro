@@ -49,6 +49,7 @@ jobs:
       - name: Add Android platform
         run: |
           npx cap add android
+          python3 tools/android-background/patch_android.py
           npx cap sync android
 
       - name: Build debug APK
