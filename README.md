@@ -1,4 +1,4 @@
-# XOSS Recorder v0.3
+# XOSS Pro v0.6
 
 App Android (Capacitor + Vite + React + TypeScript) que se conecta por Bluetooth a una banda de FC
 estándar (XOSS X2 Pro, Polar H10…), graba **FC por segundo + intervalos RR (HRV)** y genera un
@@ -101,11 +101,11 @@ npx cap add android && npm run android:sync && npx cap open android
 
 La app no puede obtener datos que el firmware no transmita. El perfil Bluetooth estándar puede dar FC/RR, contacto y energía, pero la disponibilidad exacta de batería, Device Information y RSC depende del firmware y de los servicios que anuncie el periférico. Una banda pectoral no mide por sí sola GPS, altitud, ritmo, potencia, temperatura, lactato, VO2max ni calorías con precisión metabólica. Para GPS/altitud se necesitaría el teléfono o un reloj; para dinámica de carrera, un sensor RSC compatible.
 
-La app usa notificaciones BLE en primer plano. Android puede limitar la captura al apagar pantalla; esta versión no añade un servicio Android foreground permanente. Para entrenamientos largos, mantén la app activa y evita restricciones de batería.
+La app Android incluye un servicio foreground `connectedDevice` con notificación persistente durante las sesiones en vivo. Aun así, las capas de ahorro de batería de algunos fabricantes pueden detener procesos; permite actividad en segundo plano y batería sin restricciones.
 
 ### Validación
 
-- 16 pruebas de lógica cubren BLE HR/RR/energía, FIT, HRV, DFA, espectro, RSC, RR timestamping, carga y exportaciones.
+- 18 pruebas de lógica cubren BLE HR/RR/energía, FIT, importación FIT, protocolo YMODEM/CRC XOSS, HRV, DFA, espectro, RSC, RR timestamping, carga y exportaciones.
 - El build Android final se ejecuta en GitHub Actions. Tras subir a `main`, revisa que pasen tests, typecheck, Vite build y `gradle assembleDebug` antes de instalar el APK.
 
 
@@ -121,3 +121,29 @@ La app usa notificaciones BLE en primer plano. Android puede limitar la captura 
 - Diseño adaptable a móviles Android, con márgenes de área segura y hojas modales optimizadas.
 
 La actualización es principalmente visual y de navegación; conserva la lógica de BLE, almacenamiento, exportaciones y cálculos existentes.
+
+
+## Grabación en segundo plano y memoria autónoma X2 Pro
+
+### Grabación con el teléfono
+Al iniciar una sesión, Android inicia un servicio en primer plano de tipo `connectedDevice` con una notificación persistente. Esto mantiene el proceso de XOSS Pro con prioridad elevada mientras la banda transmite por BLE, incluso con la pantalla apagada. Al detener/guardar la sesión, el servicio se detiene. En algunos fabricantes Android puede ser necesario permitir actividad en segundo plano y batería sin restricciones para XOSS Pro. No fuerces el cierre desde Ajustes > Aplicaciones.
+
+El servicio no sustituye una conexión BLE nativa propia: mantiene el proceso Android activo mientras la conexión BLE de Capacitor entrega las notificaciones a la app. El sistema o las políticas agresivas del fabricante todavía pueden interrumpirla; comprueba la continuidad de la sesión después de una prueba con pantalla apagada.
+
+### Memoria interna del XOSS X2 Pro
+La documentación oficial indica que la X2 Pro guarda aproximadamente 48 horas de actividad y permite elegir Auto Mode o Manual Mode desde la app oficial XOSS. Al terminar, hay que volver a conectar el sensor a XOSS para sincronizar y consultar la lista de entrenamientos. Si se supera la capacidad, los datos nuevos sobrescriben los antiguos.
+
+### Importador experimental de memoria FIT
+La interfaz de sincronización intenta detectar Nordic UART Service (NUS) y los canales de control/datos usados por el protocolo YMODEM de otros dispositivos XOSS. Consulta el espacio, solicita `filelist.txt` y, como alternativa, `workouts.json`; descarga cada `.fit`, verifica secuencia YMODEM, CRC16/ARC, tamaño y CRC FIT, guarda el original en `Directory.Data/xoss-memory/` e importa FC/RR/laps al historial para su análisis. Los archivos ya importados se omiten por nombre. No hay comandos de borrado, configuración ni escritura de ajustes.
+
+**Compatibilidad no certificada:** el protocolo público usado como referencia fue probado por su autor en XOSS G+ (ciclocomputador), no en X2 Pro. La documentación del X2 Pro confirma almacenamiento autónomo de FIT y sincronización en la app XOSS, pero no publica los UUID ni el protocolo de transferencia. Por ello, XOSS Pro solo intenta la transferencia si detecta los tres canales NUS esperados; si no están presentes, se detiene sin enviar comandos y muestra el inventario GATT para adaptar el protocolo. La compatibilidad real con el firmware X2P V1.0.81 debe confirmarse con una prueba física.
+
+El importador reconstruye mensajes FIT estándar de frecuencia cardíaca, HRV y laps. Si el archivo del sensor no contiene RR, no inventa HRV: la sesión aparecerá sin esos indicadores. El original descargado se conserva aparte; la sesión de XOSS Pro genera su propio FIT normalizado para análisis/exportación.
+
+La memoria independiente del sensor no debe confundirse con el registro en segundo plano del teléfono: son dos rutas distintas.
+
+
+### Referencias de protocolo y atribución
+- XOSS X2 PRO Instructions for Use: https://help.xoss.co/hc/support/articles/1694686144-x2-pro-support
+- `ekspla/xoss_sync` (MIT), referencia pública de YMODEM/NUS en XOSS G+: https://github.com/ekspla/xoss_sync
+- La implementación TypeScript de XOSS Pro es una adaptación experimental independiente para lectura de archivos; no incorpora las funciones de borrado o escritura de ajustes del proyecto de referencia.

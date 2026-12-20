@@ -12,10 +12,12 @@ import {
   loadTheme, saveProfile, saveSession, saveSnapshot, saveTheme, type SessionMeta
 } from './storage.ts';
 import { HrLiveChart, ZoneBars, PoincareChart, SpectrumChart } from './components/Charts.tsx';
+import { startBackgroundRecording, stopBackgroundRecording } from './nativeBackground.ts';
 import DiagnosticsSheet from './components/DiagnosticsSheet.tsx';
 import SettingsSheet from './components/SettingsSheet.tsx';
 import SessionDetailSheet from './components/SessionDetailSheet.tsx';
 import MetricLabel from './components/MetricLabel.tsx';
+import MemorySyncSheet from './components/MemorySyncSheet.tsx';
 import { IconBattery, IconCpu, IconFlag, IconHeart, IconSettings, IconShare, IconTrash } from './components/Icons.tsx';
 
 const fmtDur = (s: number) => {
@@ -36,7 +38,6 @@ export default function App() {
   const previewHr = useRef<HrSample[]>([]);
   const recording = useRef(false);
   const t0 = useRef(0);
-  const wake = useRef<WakeLockSentinel | null>(null);
 
   const [state, setState] = useState('Sin conexión');
   const [connected, setConnected] = useState(false);
@@ -52,6 +53,7 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [tab, setTab] = useState<'home' | 'train' | 'history' | 'lab' | 'profile'>('home');
   const [showMorning, setShowMorning] = useState(false);
+  const [showMemoryGuide, setShowMemoryGuide] = useState(false);
   const [profile, setProfile] = useState<AthleteProfile>(loadProfile());
   const [theme, setTheme] = useState<'dark' | 'light'>(loadTheme());
   const [showDiag, setShowDiag] = useState(false);
@@ -61,6 +63,7 @@ export default function App() {
 
   useEffect(() => { document.documentElement.dataset.theme = theme; saveTheme(theme); }, [theme]);
   useEffect(() => {
+    if (!toast) return;
     const id = setTimeout(() => setToast(''), 4500);
     return () => clearTimeout(id);
   }, [toast]);
@@ -96,6 +99,7 @@ export default function App() {
     return { full, zt, rrN: r.rr.length, laps: [...r.laps] };
   }, [tick, profile]);
   const bounds = useMemo(() => zoneBounds(profile), [profile]);
+  const trainingLoad = useMemo(() => summarizeTrainingLoad(sessions), [sessions]);
   const zoneIdx = hr === null ? -1 : bounds.findIndex(([lo, hi]) => hr >= lo && hr < hi);
 
   async function connect() {
@@ -112,10 +116,11 @@ export default function App() {
       rec.current = new Recorder();
       previewHr.current = [];
       recording.current = true; t0.current = Date.now(); setIsRec(true); setDur(0);
-      try { wake.current = (await navigator.wakeLock?.request('screen')) ?? null; } catch { /* sin wake lock */ }
+      const backgroundReady = await startBackgroundRecording();
+      if (!backgroundReady) setToast('Grabación iniciada. Android puede limitarla en segundo plano; revisa permisos y batería.');
     } else {
       recording.current = false; setIsRec(false);
-      try { await wake.current?.release(); } catch { /* nada */ }
+      await stopBackgroundRecording();
       const r = rec.current;
       if (r.hr.length < 5) { setToast('Grabación demasiado corta, descartada.'); return; }
       try {
@@ -151,9 +156,7 @@ export default function App() {
     } catch (e) { setToast(String(e)); }
   }
 
-  const trainingLoad = useMemo(() => summarizeTrainingLoad(sessions), [sessions]);
-
-    const navItems = [
+  const navItems = [
     { id: 'home', icon: '⌂', label: 'Inicio' },
     { id: 'train', icon: '◉', label: 'Entreno' },
     { id: 'history', icon: '▤', label: 'Historial' },
@@ -223,11 +226,18 @@ export default function App() {
           <div className="metric-card"><span className="metric-kicker">RMSSD</span><b>{liveRmssd != null ? liveRmssd.toFixed(1) : '—'}<small> ms</small></b></div>
           <div className="metric-card"><span className="metric-kicker">ENERGÍA</span><b>{rec.current.energyKj != null ? rec.current.energyKj.toFixed(1) : '—'}<small> kJ</small></b></div>
         </section>
+        <section className="panel-card device-memory-card">
+          <div className="section-heading compact"><div><span className="eyebrow">MEMORIA INTERNA DEL SENSOR</span><h3>Entrenar sin teléfono</h3></div><span className="memory-capacity">48 H</span></div>
+          <p className="mut">Descarga los entrenamientos que la banda guardó sin teléfono. XOSS Pro intenta leer el índice FIT y transferir cada archivo por Bluetooth.</p>
+          <button className="secondary-action" onClick={() => setShowMemoryGuide(true)}>Conectar y descargar archivos FIT <span>↗</span></button>
+          <p className="micro-note">No borra archivos del sensor. Los entrenamientos ya importados se omiten automáticamente.</p>
+        </section>
         <section className="panel-card">
           <div className="section-heading compact"><div><span className="eyebrow">CONTROL DE SESIÓN</span><h3>{isRec ? 'Grabación activa' : 'Preparado para entrenar'}</h3></div><span className={`recording-badge ${isRec ? '' : 'muted-badge'}`}>{isRec ? '● REC' : 'EN ESPERA'}</span></div>
           <label className="select-label">TIPO DE ACTIVIDAD<select value={sport} onChange={(e) => setSport(e.target.value as Sport)} disabled={isRec}>{(Object.keys(SPORT_NAME) as Sport[]).map((k) => <option key={k} value={k}>{SPORT_NAME[k]}</option>)}</select></label>
           <div className="control-row"><button className="primary-action" onClick={connected ? toggleRec : connect} disabled={isRec ? false : false}>{isRec ? '■ Detener y guardar' : connected ? '● Iniciar grabación' : '♡ Conectar banda'}</button>{isRec && <><button className="secondary-action" onClick={() => addLap('lap')}><IconFlag /> Lap</button><button className="secondary-action" onClick={() => addLap('rest')}>HRR</button></>}</div>
-          {!connected && <p className="micro-note">Conecta la banda XOSS antes de iniciar la grabación. Mantén la aplicación abierta durante la sesión.</p>}
+          {!connected && <p className="micro-note">Conecta la banda XOSS antes de iniciar la grabación.</p>}
+          {isRec && <p className="background-running-note">● Servicio Android activo: la grabación puede continuar con la pantalla apagada. No fuerces el cierre de XOSS Pro.</p>}
         </section>
         {isRec && <section className="panel-card"><div className="section-heading compact"><h3>Distribución por zonas</h3></div><ZoneBars zones={live.zt.zones} /></section>}
         {pending && <section className="panel-card"><b>Grabación recuperable</b><p className="mut">{pending.hr.length} muestras pendientes.</p><div className="row"><button className="secondary-action" onClick={recover}>Recuperar sesión</button><button className="secondary-action" onClick={() => { clearSnapshot(); setPending(null); }}>Descartar</button></div></section>}
@@ -269,6 +279,10 @@ export default function App() {
         {navItems.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}><span className="nav-glyph">{item.icon}</span><span>{item.label}</span></button>)}
       </nav>
 
+      <MemorySyncSheet open={showMemoryGuide} onClose={() => setShowMemoryGuide(false)}
+        canSync={!isRec}
+        onPrepare={async () => { if (connected) { await sensor.current.disconnect(); setConnected(false); setState('Desconectado · lista para sincronizar'); } }}
+        onImported={() => { setSessions(listSessions()); setHistVersion((v) => v + 1); }} />
       <DiagnosticsSheet open={showDiag} onClose={() => setShowDiag(false)} connected={connected}
         sensorName={sensor.current.name} meta={meta} lastPacket={lastPacket} />
       <SettingsSheet open={showSettings} onClose={() => setShowSettings(false)}

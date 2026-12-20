@@ -4,8 +4,10 @@ import { writeFileSync } from 'node:fs';
 import { decodeUtf8, parseBatteryLevel, parseHeartRateMeasurement, parseRscMeasurement } from '../src/core/hr.ts';
 import { Recorder, summarize } from '../src/core/recorder.ts';
 import { recorderToFit, crc16 } from '../src/core/fit.ts';
+import { parseFitActivity } from '../src/core/fit-import.ts';
 import { baevskySI, classifyRR, dfaAlpha1, frequencyDomain, hrvMetrics, poincareMetrics, sampleEntropy } from '../src/core/hrv.ts';
 import { findOffset } from '../src/core/sync.ts';
+import { crc16Arc, crc8Xor, extractXossFitFilenames, makeXossCommand, parseYmodemBlock } from '../src/core/xoss-protocol.ts';
 
 function pkt(hr: number, rrMs: number[], o: { hr16?: boolean; energy?: number; contact?: boolean } = {}): DataView {
   const { hr16 = false, energy, contact = true } = o;
@@ -256,4 +258,47 @@ test('dinámica RSC: ritmo, cadencia y distancia integradas', async () => {
   const load = summarizeTrainingLoad([{ startMs: 1000, trimpBanister: 10 }, { startMs: 86400000, trimpBanister: 20 }], 2 * 86400000);
   assert.equal(load.trimp7, 30);
   assert.equal(load.trimp28, 30);
+});
+
+
+test('importador FIT reconstruye frecuencia cardíaca y RR de una actividad', () => {
+  const rec = new Recorder();
+  const start = Date.UTC(2026, 11, 20, 10, 0, 0);
+  rec.hr = Array.from({ length: 12 }, (_, i) => ({ t: start + i * 1000, hr: 135 + i }));
+  rec.rr = Array.from({ length: 8 }, (_, i) => ({ t: start + i * 1000, ms: 900 + i }));
+  rec.startMs = start; rec.endMs = start + 11000;
+  const fit = recorderToFit(rec, { sport: 'running' });
+  const parsed = parseFitActivity(fit);
+  assert.equal(parsed.hr.length, 12);
+  assert.equal(parsed.hr[0].hr, 135);
+  assert.equal(parsed.hr[11].hr, 146);
+  assert.equal(parsed.rr.length, 8);
+  assert.equal(parsed.startMs, start);
+  assert.equal(parsed.endMs, start + 11000);
+  assert.equal(parsed.sport, 'running');
+  const corrupted = fit.slice(); corrupted[corrupted.length - 5] ^= 0x01;
+  assert.throws(() => parseFitActivity(corrupted), /CRC FIT incorrecto/);
+});
+
+
+test('protocolo de memoria XOSS: CRC, comandos y bloques YMODEM', () => {
+  assert.equal(crc16Arc(new TextEncoder().encode('123456789')), 0xbb3d);
+  const cmd = makeXossCommand(0x05, '20260712154302.fit');
+  assert.equal(cmd[0], 0x05);
+  assert.equal(crc8Xor(cmd), 0);
+  const payload = new Uint8Array(128);
+  payload.set(new TextEncoder().encode('20260712154302.fit 1234'));
+  const block = new Uint8Array(133);
+  block[0] = 0x01; block[1] = 0; block[2] = 0xff;
+  block.set(payload, 3);
+  const crc = crc16Arc(payload);
+  block[131] = crc >> 8; block[132] = crc & 0xff;
+  const parsed = parseYmodemBlock(block, 0);
+  assert.equal(parsed.number, 0);
+  assert.equal(new TextDecoder().decode(parsed.data).startsWith('20260712154302.fit 1234'), true);
+  const broken = block.slice(); broken[10] ^= 0x01;
+  assert.throws(() => parseYmodemBlock(broken, 0), /CRC16\/ARC/);
+  assert.deepEqual(extractXossFitFilenames('20260712154302.fit\n20260407153401.fit\n20260712154302.fit'), [
+    '20260712154302.fit', '20260407153401.fit'
+  ]);
 });
