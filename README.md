@@ -2,7 +2,10 @@
 
 App Android (Capacitor + Vite + React + TypeScript) que se conecta por Bluetooth a una banda de FC
 estándar (XOSS X2 Pro, Polar H10…), graba **FC por segundo + intervalos RR (HRV)** y genera un
-archivo **.fit** con mensajes `record`, `hrv`, laps y calorías. Todo queda en el teléfono.
+archivo **.fit** con mensajes `record`, `hrv`, laps y calorías. Todo queda en el teléfono;
+nada se envía a la nube salvo que tú pulses subir a intervals.icu.
+
+Licencia: **MIT** (ver `LICENSE`).
 
 ## Novedades v0.2
 
@@ -23,8 +26,15 @@ archivo **.fit** con mensajes `record`, `hrv`, laps y calorías. Todo queda en e
 ## Compilar en GitHub
 
 El workflow `.github/workflows/android-ci.yml` corre con cada push a `main`: tests, typecheck,
-build web, `cap add android` y APK debug. Descarga el artefacto **xoss-recorder-apk** desde
-Actions, instálalo y acepta los permisos de Bluetooth/dispositivos cercanos.
+build web, `cap add android`, parche del servicio en segundo plano
+(`tools/android-background/patch_android.py`), firma estable y APK debug. Descarga el artefacto
+**xoss-recorder-apk** desde Actions, instálalo y acepta los permisos de Bluetooth/dispositivos
+cercanos.
+
+**Firma estable:** si el repositorio tiene el secreto `XOSS_KEYSTORE_B64` (Settings → Secrets and
+variables → Actions, tu keystore en base64), el APK se firma siempre con la misma llave y se
+puede actualizar sin desinstalar. Sin el secreto, el workflow avisa y firma con una llave
+temporal. No subas el keystore al repositorio.
 
 ## Uso
 
@@ -47,7 +57,7 @@ la próxima vez ofrece recuperarla.
 
 ```bash
 npm install
-npm test            # parser BLE, HRV, encoder FIT, sincronización
+npm test            # parser BLE, HRV, encoder FIT, sincronización, respaldo, intervals.icu
 npm run typecheck
 npm run dev         # vista previa web (sin Bluetooth nativo)
 npx cap add android && npm run android:sync && npx cap open android
@@ -56,18 +66,27 @@ npx cap add android && npm run android:sync && npx cap open android
 ## Estructura
 
 - `src/core/` — lógica pura sin dependencias (Node 22 + Vite): `hr.ts`, `hrv.ts`,
-  `analytics.ts`, `recorder.ts`, `fit.ts`, `morning.ts`, `sync.ts`, `demo.ts`.
+  `analytics.ts`, `recorder.ts`, `fit.ts`, `fit-import.ts`, `morning.ts`, `sync.ts`,
+  `xoss-protocol.ts`, `backup.ts`, `intervals.ts`, `demo.ts`.
 - `src/components/` — `Charts.tsx`, `DiagnosticsSheet.tsx`, `SessionDetailSheet.tsx`,
-  `SettingsSheet.tsx`, `Icons.tsx`.
-- `src/ble.ts`, `src/storage.ts`, `src/App.tsx`, `src/Morning.tsx`.
+  `SettingsSheet.tsx`, `MemorySyncSheet.tsx`, `BackupCard.tsx`, `IntervalsCard.tsx`,
+  `MetricLabel.tsx`, `Icons.tsx`.
+- `src/ble.ts`, `src/storage.ts`, `src/xossMemorySync.ts`, `src/nativeBackground.ts`,
+  `src/backup.ts`, `src/intervals.ts`, `src/App.tsx`, `src/Morning.tsx`.
+- `tools/android-background/` — servicio foreground Android y su parche de instalación.
 - `tools/verify_fit.py` — verificación de CRC y estructura FIT:
   `python3 tools/verify_fit.py archivo.fit`
 
 ## Limitaciones conocidas
 
-- Mantiene la pantalla encendida mientras graba; aún no hay servicio en primer plano, así que
-  con la pantalla apagada Android puede pausar la grabación.
-- El APK es de depuración (firma debug), suficiente para uso personal.
+- El servicio en primer plano mantiene el proceso con prioridad elevada, pero las capas de
+  ahorro de batería de algunos fabricantes aún pueden interrumpir la grabación con pantalla
+  apagada. Comprueba la continuidad tras una prueba real.
+- La memoria/escritura XOSS es experimental y no está validada en X2 Pro físico (ver abajo).
+- Una banda de FC no mide GPS, altitud, ritmo, potencia, temperatura, lactato ni VO2max; la
+  disponibilidad de batería, Device Information y RSC depende del firmware.
+- El APK es de depuración (debug), suficiente para uso personal; con el secreto de firma la
+  firma es estable entre compilaciones.
 
 ## Mejoras de perfil, energía y gráficas
 
@@ -105,7 +124,7 @@ La app Android incluye un servicio foreground `connectedDevice` con notificació
 
 ### Validación
 
-- 18 pruebas de lógica cubren BLE HR/RR/energía, FIT, importación FIT, protocolo YMODEM/CRC XOSS, HRV, DFA, espectro, RSC, RR timestamping, carga y exportaciones.
+- 22 pruebas de lógica cubren BLE HR/RR/energía, FIT e importación FIT, protocolo YMODEM/CRC XOSS, HRV, DFA, espectro, RSC, RR timestamping, carga, exportaciones, respaldo e intervals.icu.
 - El build Android final se ejecuta en GitHub Actions. Tras subir a `main`, revisa que pasen tests, typecheck, Vite build y `gradle assembleDebug` antes de instalar el APK.
 
 
@@ -134,7 +153,7 @@ El servicio no sustituye una conexión BLE nativa propia: mantiene el proceso An
 La documentación oficial indica que la X2 Pro guarda aproximadamente 48 horas de actividad y permite elegir Auto Mode o Manual Mode desde la app oficial XOSS. Al terminar, hay que volver a conectar el sensor a XOSS para sincronizar y consultar la lista de entrenamientos. Si se supera la capacidad, los datos nuevos sobrescriben los antiguos.
 
 ### Importador experimental de memoria FIT
-La interfaz de sincronización intenta detectar Nordic UART Service (NUS) y los canales de control/datos usados por el protocolo YMODEM de otros dispositivos XOSS. Consulta el espacio, solicita `filelist.txt` y, como alternativa, `workouts.json`; descarga cada `.fit`, verifica secuencia YMODEM, CRC16/ARC, tamaño y CRC FIT, guarda el original en `Directory.Data/xoss-memory/` e importa FC/RR/laps al historial para su análisis. Los archivos ya importados se omiten por nombre. No hay comandos de borrado, configuración ni escritura de ajustes.
+La interfaz de sincronización intenta detectar Nordic UART Service (NUS) y los canales de control/datos usados por el protocolo YMODEM de otros dispositivos XOSS. Consulta el espacio, solicita `filelist.txt` y, como alternativa, `workouts.json`; descarga cada `.fit`, verifica secuencia YMODEM, CRC16/ARC, tamaño y CRC FIT, guarda el original en `Directory.Data/xoss-memory/` e importa FC/RR/laps al historial para su análisis. Los archivos ya importados se omiten por nombre. La escritura/subida experimental se describe al final; no hay borrado remoto.
 
 **Compatibilidad no certificada:** el protocolo público usado como referencia fue probado por su autor en XOSS G+ (ciclocomputador), no en X2 Pro. La documentación del X2 Pro confirma almacenamiento autónomo de FIT y sincronización en la app XOSS, pero no publica los UUID ni el protocolo de transferencia. Por ello, XOSS Pro solo intenta la transferencia si detecta los tres canales NUS esperados; si no están presentes, se detiene sin enviar comandos y muestra el inventario GATT para adaptar el protocolo. La compatibilidad real con el firmware X2P V1.0.81 debe confirmarse con una prueba física.
 
@@ -166,6 +185,7 @@ Nada se envía sin pulsar un botón. La clave se guarda sin cifrar en el almacen
 ## Memoria XOSS: lectura, descarga y escritura experimental
 
 - La selección BLE usa el prefijo amplio `XOSS` y conserva el nombre anunciado real del periférico para identificarlo en el resultado; no se intenta leer la dirección MAC, que Android normalmente oculta a las aplicaciones BLE.
+- El parser de recepción trabaja sobre el **flujo de bytes TX**, no sobre notificaciones BLE sueltas: Android puede partir un bloque YMODEM en cualquier byte, y los bytes de handshake (ACK/NAK/'C'/EOT) solo se reconocen entre bloques. Incluye timeout de escritura BLE, reintentos con NAK del bloque inicial, espera a que el firmware arranque su emisor YMODEM y progreso de descarga en bytes.
 - La descarga distingue bloques nuevos, repetidos y fuera de secuencia. Si llega de nuevo el bloque anterior (ACK perdido), lo confirma sin añadirlo dos veces; los bloques inválidos o futuros reciben NAK y se cancelan tras reintentos limitados.
 - `Leer archivos` consulta `filelist.txt` / `workouts.json`; se puede leer un archivo y descargarlo con el protocolo YMODEM.
 - `Subir archivo local` implementa `FILE_SEND` + YMODEM con bloque inicial, bloques de datos, ACK/NAK y handshake EOT.
