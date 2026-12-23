@@ -1,15 +1,18 @@
-Third-party protocol reference
-==============================
+Third-Party Software Attributions
+==================================
 
-The experimental XOSS memory-transfer implementation in `src/xossMemorySync.ts`
-was independently implemented using the publicly documented behavior and packet
-details in:
+XOSS Sync
 
-  https://github.com/ekspla/xoss_sync
+- Author: ekspla
+- Original repository: https://github.com/ekspla/xoss_sync
+- License: MIT
+- Copyright: Copyright (c) 2024 ekspla
 
-That project is Copyright (c) 2024 ekspla and is licensed under the MIT License.
-The following notice is included to acknowledge the protocol reference and its
-license. XOSS Pro does not copy the original Python source file.
+XOSS Pro incorporates and adapts portions of the XOSS Sync project, including concepts and implementations related to Bluetooth Low Energy communication, XOSS device file management and YMODEM file transfer.
+
+These components have been adapted and integrated into XOSS Pro using TypeScript and Android BLE interfaces.
+
+The original project is distributed under the MIT License. Its copyright and license notices are preserved in accordance with the license terms.
 
 MIT License
 
