@@ -52,6 +52,17 @@ jobs:
           python3 tools/android-background/patch_android.py
           npx cap sync android
 
+      - name: Firma estable (permite actualizar sin desinstalar)
+        env:
+          KEYSTORE_B64: ${{ secrets.XOSS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          else
+            echo "::warning::Falta el secreto XOSS_KEYSTORE_B64: este APK no podrá actualizar al anterior."
+          fi
+
       - name: Build debug APK
         working-directory: android
         run: gradle assembleDebug
