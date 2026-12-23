@@ -6,6 +6,8 @@ import { Recorder, summarize } from '../src/core/recorder.ts';
 import { recorderToFit, crc16 } from '../src/core/fit.ts';
 import { parseFitActivity } from '../src/core/fit-import.ts';
 import { baevskySI, classifyRR, dfaAlpha1, frequencyDomain, hrvMetrics, poincareMetrics, sampleEntropy } from '../src/core/hrv.ts';
+import { basicAuth, bytesToBase64, fitMultipart, icuError, uploadUrl, wellnessRecord } from '../src/core/intervals.ts';
+import { morningFromRrText, parseBackupJson, safeName } from '../src/core/backup.ts';
 import { findOffset } from '../src/core/sync.ts';
 import { crc16Arc, crc8Xor, extractXossFitFilenames, makeXossCommand, parseYmodemBlock } from '../src/core/xoss-protocol.ts';
 
@@ -301,4 +303,37 @@ test('protocolo de memoria XOSS: CRC, comandos y bloques YMODEM', () => {
   assert.deepEqual(extractXossFitFilenames('20260712154302.fit\n20260407153401.fit\n20260712154302.fit'), [
     '20260712154302.fit', '20260407153401.fit'
   ]);
+});
+
+test('intervals.icu: multipart conserva el .fit byte por byte', async () => {
+  const fit = Uint8Array.from({ length: 70000 }, (_, i) => i % 256);
+  const body = fitMultipart('a.fit', fit, 'xosspro1700000000000');
+  const form = await new Response(body, { headers: { 'Content-Type': 'multipart/form-data; boundary=xosspro1700000000000' } }).formData();
+  const file = form.get('file') as File;
+  assert.equal(file.name, 'a.fit');
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), fit);
+  assert.deepEqual(new Uint8Array(Buffer.from(bytesToBase64(body), 'base64')), body);
+});
+
+test('intervals.icu: autenticación, URL, bienestar y errores', () => {
+  assert.equal(Buffer.from(basicAuth(' abc ').slice(6), 'base64').toString(), 'API_KEY:abc');
+  assert.ok(uploadUrl('Carrera (XOSS Pro)', 'xosspro-1').endsWith('/athlete/0/activities?name=Carrera%20(XOSS%20Pro)&external_id=xosspro-1'));
+  assert.deepEqual(wellnessRecord(new Date(2026, 11, 23, 6, 30).getTime(), 45.26, 52.6), { id: '2026-12-23', hrv: 45.3, restingHR: 53 });
+  assert.match(icuError(401), /clave/);
+});
+
+test('respaldo: acepta el .json antiguo y rechaza archivos ajenos', () => {
+  const old = { meta: { id: '1', startMs: 1, durSec: 60, avgHr: 100, file: 'a.fit' }, hr: [], rr: [], laps: [], rsc: [] };
+  assert.equal(parseBackupJson(JSON.stringify(old)).sessions.length, 1);
+  assert.throws(() => parseBackupJson('{"x":1}'), /No es un respaldo/);
+  assert.equal(safeName('../x.fit', 'b.fit'), 'b.fit');
+  assert.equal(safeName('xoss_1.fit', 'b.fit'), 'xoss_1.fit');
+});
+
+test('respaldo: recupera una lectura matutina desde el .txt de RR', () => {
+  const rr = Array.from({ length: 200 }, (_, i) => (i % 2 ? 1010 : 990)).join('\n');
+  const m = morningFromRrText('xoss_morning_20261220_063000_rr.txt', rr)!;
+  assert.equal(m.rec.startMs, new Date(2026, 11, 20, 6, 30).getTime());
+  assert.equal(Math.round(m.rec.meanHr as number), 60);
+  assert.equal(Math.round(m.rec.rmssd as number), 20);
 });

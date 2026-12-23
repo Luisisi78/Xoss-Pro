@@ -6,6 +6,7 @@ import { DfaChart, HrLiveChart, PoincareChart, SpectrumChart, ZoneBars, RscChart
 import { computeZonesAndTrimp, zoneBounds, summarizeRunningDynamics, computeHrSpeedDecoupling } from '../core/analytics.ts';
 import { IconClose, IconShare } from './Icons.tsx';
 import MetricLabel from './MetricLabel.tsx';
+import { uploadSessionToIcu, wasSent } from '../intervals.ts';
 
 const fmtDur = (s: number) => `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 const num = (v: number | null | undefined, d = 0) => (v == null ? '—' : v.toFixed(d));
@@ -19,7 +20,18 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
     setPayload(null);
     if (session) loadSessionPayload(session).then(setPayload).catch(() => setPayload(null));
   }, [session]);
+  const [uploading, setUploading] = useState(false);
   if (!session) return null;
+  const sent = wasSent(session.id);
+  const upload = async () => {
+    setUploading(true);
+    try {
+      const sport = { training: 'Entrenamiento', running: 'Carrera', cycling: 'Ciclismo', generic: 'Actividad' }[session.sport];
+      await uploadSessionToIcu(session, `${sport} (XOSS Pro)`);
+      onToast('Sesión subida a intervals.icu.');
+    } catch (e) { onToast((e as Error).message); }
+    setUploading(false);
+  };
   const profile = loadProfile();
   const full = payload ? fullHrv(payload.rr.map((x) => x.ms), session.contactLossCount ?? 0) : null;
   const zones = payload ? computeZonesAndTrimp(payload.hr, profile).zones : null;
@@ -86,6 +98,10 @@ export default function SessionDetailSheet({ session, onClose, onToast }: {
         {full?.dfa?.valid && (<><h4>DFA α1</h4><DfaChart points={full.dfa.points} alpha1={full.dfa.alpha1} /></>)}
         {!payload && <p className="mut">Sin datos crudos guardados (sesión anterior a v0.2): solo resumen y .fit.</p>}
         {payload && (payload.rsc?.length ?? 0) === 0 && <p className="mut">La banda no transmitió Running Speed & Cadence en esta sesión. La XOSS X2 Pro puede exponer solo FC/RR y batería; no se inventan datos de ritmo, cadencia ni zancada.</p>}
+        {!session.isDemo && <>
+          <h4>intervals.icu</h4>
+          <div className="row"><button onClick={upload} disabled={uploading}>{uploading ? 'Subiendo…' : sent ? 'Volver a subir' : 'Subir a intervals.icu'}</button>{sent && <span className="mut">Ya subida</span>}</div>
+        </>}
         <h4>Exportar</h4>
         <div className="row">
           <button className="sec" onClick={() => share('fit')}><IconShare /> .fit</button>

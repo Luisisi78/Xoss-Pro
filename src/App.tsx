@@ -17,6 +17,9 @@ import DiagnosticsSheet from './components/DiagnosticsSheet.tsx';
 import SettingsSheet from './components/SettingsSheet.tsx';
 import SessionDetailSheet from './components/SessionDetailSheet.tsx';
 import MetricLabel from './components/MetricLabel.tsx';
+import BackupCard from './components/BackupCard.tsx';
+import IntervalsCard from './components/IntervalsCard.tsx';
+import { clearIcuSent } from './intervals.ts';
 import MemorySyncSheet from './components/MemorySyncSheet.tsx';
 import { IconBattery, IconCpu, IconFlag, IconHeart, IconSettings, IconShare, IconTrash } from './components/Icons.tsx';
 
@@ -272,6 +275,8 @@ export default function App() {
         <section className="panel-card profile-summary"><div><span>FC máxima</span><b>{profile.hrMax} ppm</b></div><div><span>FC reposo</span><b>{profile.hrRest} ppm</b></div><div><span>Método de zonas</span><b>{profile.zoneMethod === 'karvonen' ? 'Karvonen' : '% FC máxima'}</b></div><div><span>Umbrales</span><b>{profile.vt1Hr ?? '—'} / {profile.vt2Hr ?? '—'} ppm</b></div></section>
         <section className="panel-card"><div className="section-heading compact"><div><span className="eyebrow">PERSONALIZACIÓN</span><h3>Perfil y preferencias</h3></div></div><p className="mut">Configura FC máxima, FC en reposo, edad, peso, estatura, sexo, VT1, VT2 y tema visual.</p><button className="primary-action" onClick={() => setShowSettings(true)}><IconSettings /> Editar perfil fisiológico</button></section>
         <section className="panel-card"><div className="section-heading compact"><div><span className="eyebrow">SENSOR BLUETOOTH</span><h3>Diagnóstico XOSS</h3></div></div><p className="mut">Consulta servicios BLE, batería, firmware y características notificadas por la banda.</p><button className="secondary-action" onClick={() => setShowDiag(true)}><IconCpu /> Diagnóstico del sensor</button></section>
+        <BackupCard onImported={() => { setSessions(listSessions()); setProfile(loadProfile()); setHistVersion((v) => v + 1); }} />
+        <IntervalsCard />
         <section className="panel-card"><span className="eyebrow">ACERCA DE</span><h3>XOSS Pro</h3><p className="micro-note">Plataforma personal de registro y análisis fisiológico. Las métricas son herramientas descriptivas y no sustituyen pruebas clínicas o fisiológicas supervisadas.</p></section>
       </div>}
 
@@ -290,7 +295,7 @@ export default function App() {
         theme={theme} onThemeChange={setTheme}
         isDemo={sensor.current.demo} onToggleDemo={toggleDemo}
         onLoadSampleData={loadSampleData}
-        onClearAll={() => { clearAllData(); setSessions([]); setHistVersion((v) => v + 1); setShowSettings(false); setToast('Datos borrados.'); }} />
+        onClearAll={() => { clearAllData(); clearIcuSent(); setSessions([]); setHistVersion((v) => v + 1); setShowSettings(false); setToast('Datos borrados.'); }} />
       <SessionDetailSheet session={detail} onClose={() => setDetail(null)} onToast={setToast} />
       {toast && <div className="toast" role="status">{toast}</div>}
     </main>

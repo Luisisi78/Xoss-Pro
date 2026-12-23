@@ -130,6 +130,7 @@ export interface MorningRecord {
   reason?: string;
   status: ReadinessStatus;
   z: number | null;
+  isDemo?: boolean;
 }
 const MORNING_KEY = 'xoss_morning';
 
@@ -142,7 +143,7 @@ export function validLn(): number[] {
   return listMorning().filter((m) => m.valid).map((m) => m.lnRmssd).reverse();
 }
 
-export async function saveMorning(r: MorningResult, status: ReadinessStatus, z: number | null): Promise<MorningRecord> {
+export async function saveMorning(r: MorningResult, status: ReadinessStatus, z: number | null, isDemo = false): Promise<MorningRecord> {
   const file = `xoss_morning_${stamp(r.startMs)}_rr.txt`;
   await Filesystem.writeFile({
     path: `morning/${file}`, data: r.rrMs.map((x) => x.toFixed(1)).join('\n') + '\n',
@@ -150,7 +151,7 @@ export async function saveMorning(r: MorningResult, status: ReadinessStatus, z: 
   });
   const rec: MorningRecord = {
     id: String(r.startMs), file, startMs: r.startMs, measureSec: r.measureSec, n: r.n, artifactPct: r.artifactPct,
-    meanHr: r.meanHr, rmssd: r.rmssd, lnRmssd: r.lnRmssd, valid: r.valid, reason: r.reason, status, z
+    meanHr: r.meanHr, rmssd: r.rmssd, lnRmssd: r.lnRmssd, valid: r.valid, reason: r.reason, status, z, isDemo
   };
   localStorage.setItem(MORNING_KEY, JSON.stringify([rec, ...listMorning()]));
   return rec;

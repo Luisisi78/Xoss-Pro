@@ -74,6 +74,7 @@ function validateFit(data: Uint8Array, expectedSize?: number): void {
 class XossNusTransfer {
   private ctlQueue: Uint8Array[] = [];
   private dataQueue: Uint8Array[] = [];
+  private handshakeQueue: number[] = [];
   private txBuffer = new Uint8Array();
   private deviceId = '';
   private connected = false;
@@ -85,6 +86,7 @@ class XossNusTransfer {
   private ctlNotify = (dv: DataView) => { this.ctlQueue.push(bytes(dv)); };
   private txNotify = (dv: DataView) => {
     const part = bytes(dv);
+    if (part.length === 1 && [CRC_REQUEST, ACK, NAK, CAN].includes(part[0])) { this.handshakeQueue.push(part[0]); return; }
     if (this.txBuffer.length === 0 && part.length === 1 && part[0] === EOT) {
       this.dataQueue.push(part); return;
     }
@@ -158,9 +160,10 @@ class XossNusTransfer {
   async connect(): Promise<{ name: string; services: string[] }> {
     this.onProgress({ stage: 'connecting', message: 'Buscando XOSS X2 Pro…' });
     await BleClient.initialize();
-    const dev = await BleClient.requestDevice({ namePrefix: 'XOSS_X2P_', optionalServices: [NUS_SERVICE] });
+    // Match the advertised/local device name like xoss_sync does, rather than hard-coding one firmware prefix.
+    const dev = await BleClient.requestDevice({ namePrefix: 'XOSS', optionalServices: [NUS_SERVICE] });
     this.deviceId = dev.deviceId;
-    this.deviceName = dev.name ?? 'XOSS X2 Pro';
+    this.deviceName = dev.name?.trim() || 'XOSS (nombre no anunciado)';
     await BleClient.connect(this.deviceId);
     this.connected = true;
     const services = await BleClient.getServices(this.deviceId);
@@ -187,6 +190,7 @@ class XossNusTransfer {
     await this.idle();
     this.ctlQueue = [];
     this.dataQueue = [];
+    this.handshakeQueue = [];
     this.txBuffer = new Uint8Array();
     await this.write(CTL_CHAR, makeXossCommand(FETCH, filename));
     const response = await this.ctlMatch((v) => v[0] === OK_FETCH || v[0] === 0x12 || v[0] === 0x15, 5000);
@@ -214,8 +218,22 @@ class XossNusTransfer {
       const packet = await this.nextTransferEvent(15000, `bloque ${expectedBlock} de ${filename}`);
       if (packet.length === 1 && packet[0] === EOT) { receivedFirstEot = true; break; }
       let parsed: { number: number; data: Uint8Array };
-      try { parsed = parseYmodemBlock(packet, expectedBlock); }
-      catch (e) {
+      try {
+        const marker = packet[0];
+        const blockSize = marker === SOH ? 128 : marker === STX ? 1024 : 0;
+        if (!blockSize || packet.length !== blockSize + 5) throw new Error('Bloque YMODEM con tamaño inválido.');
+        const number = packet[1];
+        if (packet[2] !== (0xff ^ number)) throw new Error('Complemento de secuencia YMODEM incorrecto.');
+        const payload = packet.subarray(3, 3 + blockSize);
+        const stored = (packet[packet.length - 2] << 8) | packet[packet.length - 1];
+        if (crc16Arc(payload) !== stored) throw new Error('CRC16/ARC YMODEM incorrecto.');
+        if (number !== expectedBlock) {
+          // A repeated previous block means our ACK was lost: ACK it again, never append twice.
+          if (number === ((expectedBlock - 1) & 0xff)) { await this.write(RX_CHAR, Uint8Array.of(ACK)); continue; }
+          throw new Error(`Secuencia YMODEM inesperada (${number}, se esperaba ${expectedBlock}).`);
+        }
+        parsed = { number, data: payload };
+      } catch (e) {
         if (++retries > 5) { await this.write(RX_CHAR, Uint8Array.of(CAN)); throw e; }
         await this.write(RX_CHAR, Uint8Array.of(NAK));
         continue;
@@ -242,6 +260,77 @@ class XossNusTransfer {
 
     if (offset !== fileSize) throw new Error(`Descarga incompleta de ${filename}: ${offset}/${fileSize} bytes.`);
     return output;
+  }
+  private async nextHandshake(timeout = 8000): Promise<number> {
+    const until = Date.now() + timeout;
+    while (Date.now() < until) {
+      const value = this.handshakeQueue.shift();
+      if (value != null) return value;
+      await sleep(10);
+    }
+    throw new Error('Tiempo de espera agotado esperando ACK/NAK/C del dispositivo.');
+  }
+  async listFiles(): Promise<string[]> {
+    await this.idle();
+    let raw: Uint8Array | null = null;
+    for (const name of ['filelist.txt', 'workouts.json']) {
+      try { raw = await this.fetchFile(name); break; } catch { /* probar índice alternativo */ }
+    }
+    if (!raw) throw new Error('No se pudo leer el índice de archivos del dispositivo.');
+    const text = new TextDecoder().decode(raw).replace(/\0/g, '');
+    return [...new Set((text.match(/[A-Za-z0-9_.-]+\.(?:fit|json|txt|cfg|bin)/gi) ?? []).map(x => x.trim()))];
+  }
+  async readFile(filename: string): Promise<Uint8Array> { return this.fetchFile(filename); }
+  private async writePacket(packet: Uint8Array): Promise<void> {
+    // Conservative ATT payload for broad BLE firmware compatibility.
+    for (let i = 0; i < packet.length; i += 20) await this.write(RX_CHAR, packet.subarray(i, Math.min(i + 20, packet.length)));
+  }
+  private makeYBlock(number: number, payload: Uint8Array, blockSize: 128 | 1024): Uint8Array {
+    const out = new Uint8Array(blockSize + 5);
+    out[0] = blockSize === 128 ? SOH : STX;
+    out[1] = number & 0xff; out[2] = 0xff ^ out[1];
+    out.set(payload.subarray(0, blockSize), 3);
+    const crc = crc16Arc(out.subarray(3, 3 + blockSize));
+    out[out.length - 2] = (crc >> 8) & 0xff; out[out.length - 1] = crc & 0xff;
+    return out;
+  }
+  async uploadFile(filename: string, content: Uint8Array): Promise<void> {
+    if (!/^[A-Za-z0-9_.-]{1,120}$/.test(filename) || filename.includes('..')) throw new Error('Nombre de archivo no permitido.');
+    if (!content.length || content.length > 16 * 1024 * 1024) throw new Error('Tamaño de archivo no permitido (1 byte–16 MB).');
+    await this.idle(); this.handshakeQueue = []; this.ctlQueue = [];
+    await this.write(CTL_CHAR, makeXossCommand(0x07, filename));
+    const accepted = await this.ctlMatch(v => v[0] === 0x08 || v[0] === 0x15, 6000);
+    if (accepted[0] !== 0x08 || !eq(accepted, makeXossCommand(0x08, filename))) throw new Error('El dispositivo rechazó la subida del archivo.');
+    const initial = await this.nextHandshake(10000);
+    if (initial !== CRC_REQUEST) throw new Error(`Handshake inicial inesperado: 0x${initial.toString(16)}.`);
+    const header = new TextEncoder().encode(`${filename} ${content.length}`);
+    const headerPayload = new Uint8Array(128); headerPayload.set(header);
+    await this.writePacket(this.makeYBlock(0, headerPayload, 128));
+    let h = await this.nextHandshake();
+    if (h !== ACK) throw new Error('El dispositivo no confirmó la cabecera YMODEM.');
+    h = await this.nextHandshake();
+    if (h !== CRC_REQUEST) throw new Error('El dispositivo no solicitó los bloques de datos.');
+    let offset = 0, seq = 1;
+    while (offset < content.length) {
+      const payload = content.subarray(offset, Math.min(offset + 1024, content.length));
+      const packet = this.makeYBlock(seq, payload, 1024);
+      let attempts = 0;
+      while (true) {
+        this.handshakeQueue = [];
+        await this.writePacket(packet);
+        const response = await this.nextHandshake(10000);
+        if (response === ACK) break;
+        if (response === CAN || ++attempts >= 5) throw new Error(`Transferencia cancelada/rechazada en bloque ${seq}.`);
+      }
+      offset += payload.length; seq = (seq + 1) & 0xff;
+    }
+    this.handshakeQueue = [];
+    await this.write(RX_CHAR, Uint8Array.of(EOT));
+    if (await this.nextHandshake(10000) !== NAK) throw new Error('Handshake EOT: se esperaba NAK.');
+    this.handshakeQueue = [];
+    await this.write(RX_CHAR, Uint8Array.of(EOT));
+    if (await this.nextHandshake(10000) !== ACK) throw new Error('Handshake EOT: se esperaba ACK.');
+    try { await this.ctlMatch(v => eq(v, IDLE) || v[0] === 0x15, 5000); } catch { /* firmware puede omitir confirmación */ }
   }
   async sync(onImported: (count: number) => void): Promise<MemorySyncResult> {
     const deviceName = this.deviceName;
@@ -328,4 +417,11 @@ export async function syncXossStoredWorkouts(onProgress: (p: MemorySyncProgress)
     await transfer.disconnect();
     throw e;
   }
+}
+
+
+export async function withXossDevice<T>(onProgress: (p: MemorySyncProgress) => void, action: (device: XossNusTransfer) => Promise<T>): Promise<T> {
+  const transfer = new XossNusTransfer(onProgress);
+  try { await transfer.connect(); return await action(transfer); }
+  finally { await transfer.disconnect(); }
 }

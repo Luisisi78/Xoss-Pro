@@ -146,4 +146,29 @@ La memoria independiente del sensor no debe confundirse con el registro en segun
 ### Referencias de protocolo y atribución
 - XOSS X2 PRO Instructions for Use: https://help.xoss.co/hc/support/articles/1694686144-x2-pro-support
 - `ekspla/xoss_sync` (MIT), referencia pública de YMODEM/NUS en XOSS G+: https://github.com/ekspla/xoss_sync
-- La implementación TypeScript de XOSS Pro es una adaptación experimental independiente para lectura de archivos; no incorpora las funciones de borrado o escritura de ajustes del proyecto de referencia.
+- La implementación TypeScript de XOSS Pro adapta lectura y escritura YMODEM del proyecto de referencia. La escritura es experimental y no incorpora borrado remoto.
+
+## Respaldo y actualizaciones
+
+*Perfil → Respaldo de datos*: exporta todo a un archivo e impórtalo en otra instalación. Importar no borra ni duplica.
+
+Para actualizar sin desinstalar, crea en GitHub el secreto `XOSS_KEYSTORE_B64` (Settings → Secrets and variables → Actions) con tu keystore en base64. No subas el keystore al repositorio.
+
+## intervals.icu (opcional)
+
+1. En intervals.icu → *Settings*, copia tu clave API (al final de la página).
+2. En XOSS Pro → *Perfil* → *intervals.icu*, pégala y pulsa *Conectar cuenta*.
+3. Sube una sesión desde *Historial → Analizar sesión*, o una lectura matutina desde su historial.
+
+Nada se envía sin pulsar un botón. La clave se guarda sin cifrar en el almacenamiento privado de la app. Para distribuir la app a terceros, intervals.icu pide OAuth.
+
+
+## Memoria XOSS: lectura, descarga y escritura experimental
+
+- La selección BLE usa el prefijo amplio `XOSS` y conserva el nombre anunciado real del periférico para identificarlo en el resultado; no se intenta leer la dirección MAC, que Android normalmente oculta a las aplicaciones BLE.
+- La descarga distingue bloques nuevos, repetidos y fuera de secuencia. Si llega de nuevo el bloque anterior (ACK perdido), lo confirma sin añadirlo dos veces; los bloques inválidos o futuros reciben NAK y se cancelan tras reintentos limitados.
+- `Leer archivos` consulta `filelist.txt` / `workouts.json`; se puede leer un archivo y descargarlo con el protocolo YMODEM.
+- `Subir archivo local` implementa `FILE_SEND` + YMODEM con bloque inicial, bloques de datos, ACK/NAK y handshake EOT.
+- El editor integrado permite modificar archivos de texto `.json`, `.txt`, `.cfg` e `.ini` recuperados del sensor y volver a subirlos. Los FIT/binarios no se convierten a texto: deben subirse como archivos completos.
+- No se implementa borrado remoto. La subida y modificación pueden reemplazar un archivo con el mismo nombre, por lo que se solicita confirmación antes de enviar una modificación.
+- **Advertencia:** el protocolo de escritura está documentado en XOSS Sync para XOSS G+; no está validado físicamente con XOSS X2 Pro ni con firmware X2P V1.0.81. No subir archivos de sistema/configuración críticos hasta probar con un archivo prescindible y disponer de una copia. Si el firmware no expone NUS compatible, la aplicación se detiene sin enviar comandos.

@@ -5,6 +5,7 @@ import { parseHeartRateMeasurement } from './core/hr.ts';
 import { analyzeMorning, analyzeOrthostatic, readiness, type OrthostaticResult, type Readiness, type ReadinessStatus } from './core/morning.ts';
 import { TrendChart } from './components/Charts.tsx';
 import { deleteMorning, listMorning, saveMorning, shareMorningRr, validLn, type MorningRecord } from './storage.ts';
+import { uploadMorningToIcu, wasSent } from './intervals.ts';
 
 const STAB = 60;
 type Phase = 'idle' | 'stab' | 'meas';
@@ -72,7 +73,7 @@ export default function Morning({ sensor, connected, isDemo, histVersion, onToas
     const rd = res.valid ? readiness(validLn(), res.lnRmssd) : readiness([], 0);
     const status: ReadinessStatus = res.valid ? rd.status : 'sin-base';
     try {
-      const saved = await saveMorning(res, status, rd.z);
+      const saved = await saveMorning(res, status, rd.z, isDemo);
       setLast({ rec: saved, rd }); setHist(listMorning());
       setMsg(res.valid ? '' : 'Lectura no válida: ' + res.reason + '. No cuenta para tu línea base.');
     } catch (e) { setMsg('No se pudo guardar: ' + String(e)); }
@@ -91,6 +92,13 @@ export default function Morning({ sensor, connected, isDemo, histVersion, onToas
     }, 500);
     return () => clearInterval(id);
   }, [active, measureSec, mode]);
+
+  async function sendToIcu(h: MorningRecord) {
+    const day = new Date(h.startMs).toLocaleDateString();
+    if (!window.confirm(`Se escribirán HRV y FC en reposo del ${day} en intervals.icu. Si ya hay datos de ese día (p. ej. de un reloj), se reemplazan. ¿Continuar?`)) return;
+    try { await uploadMorningToIcu(h); onToast('HRV enviada a intervals.icu.'); }
+    catch (e) { onToast((e as Error).message); }
+  }
 
   async function start() {
     rec.current = new Recorder(); t0.current = Date.now(); setLast(null); setMsg('');
@@ -168,6 +176,7 @@ export default function Morning({ sensor, connected, isDemo, histVersion, onToas
           <div className="mut">{h.valid ? `RMSSD ${h.rmssd.toFixed(0)} ms · FC ${h.meanHr.toFixed(0)} · ${LABEL[h.status]}` : `No válida: ${h.reason ?? ''}`}</div>
           <div className="row">
             <button className="sec" onClick={() => shareMorningRr(h).catch((e) => setMsg(String(e)))}>RR para Kubios</button>
+            {h.valid && !h.isDemo && <button className="sec" onClick={() => sendToIcu(h)}>{wasSent(`morning-${h.id}`) ? 'Reenviar a intervals.icu' : 'Enviar a intervals.icu'}</button>}
             <button className="sec" onClick={async () => { await deleteMorning(h); setHist(listMorning()); }}>Borrar</button>
           </div>
         </section>
